@@ -16,9 +16,8 @@ import (
 )
 
 const (
-	// DefaultEndpoint is the official (undocumented) quota endpoint the web
-	// console is built on: GET with `Authorization: Bearer <API key>`.
-	DefaultEndpoint = "https://opencode.ai/zen/go/v1/usage"
+	// DefaultEndpoint is the canonical endpoint for OpenCode Go usage.
+	DefaultEndpoint = "https://opencode.ai/inference/go/v1/usage"
 )
 
 // usageWindow is one quota window as reported by the usage endpoint.

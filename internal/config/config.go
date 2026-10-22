@@ -15,7 +15,7 @@ const (
 	DefaultCacheFile        = "~/.config/agent-usage-check/cache.json"
 	DefaultAuthFile         = "~/.codex/auth.json"
 	DefaultAgyBin           = "agy"
-	DefaultOpencodeEndpoint = "https://opencode.ai/zen/go/v1/usage"
+	DefaultOpencodeEndpoint = "https://opencode.ai/inference/go/v1/usage"
 )
 
 type YAMLConfig struct {

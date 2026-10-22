@@ -2,7 +2,7 @@
 
 A token-optimized, highly customizable CLI and status bar integration tool written in Go for monitoring AI agent usage rate limits and reset tokens.
 
-Supports **OpenAI (ChatGPT / Codex)** backend APIs, **Antigravity (`agy`)** CLI, and **OpenCode Go** (`https://opencode.ai/zen/go/v1/usage`) out-of-the-box, with an extensible modular provider architecture.
+Supports **OpenAI (ChatGPT / Codex)** backend APIs, **Antigravity (`agy`)** CLI, and **OpenCode Go** (`https://opencode.ai/inference/go/v1/usage`) out-of-the-box, with an extensible modular provider architecture.
 
 ## Features
 
@@ -92,7 +92,7 @@ agy_path: "agy" # for agy provider
 agy_group: "" # optional filter: "Gemini", "Claude", etc.
 opencode_api_key: "" # for opencode-go provider (falls back to OPENCODE_API_KEY, then opencode auth.json)
 opencode_auth_path: "" # optional override for opencode auth.json (opencode-go)
-opencode_endpoint: "https://opencode.ai/zen/go/v1/usage" # usage endpoint (opencode-go)
+opencode_endpoint: "https://opencode.ai/inference/go/v1/usage" # usage endpoint (opencode-go)
 ```
 
 ## CLI Usage
