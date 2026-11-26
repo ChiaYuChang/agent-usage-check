@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"flag"
 	"fmt"
@@ -41,6 +42,20 @@ func fetchAndSave(ctx context.Context, p provider.Provider, cachePath string) (*
 		return nil, err
 	}
 	_ = cache.Save(cachePath, st)
+	return st, nil
+}
+
+func loadCachedStatus(cachePath, expectedProvider string) (*provider.UsageStatus, error) {
+	st, _, err := cache.Load(cachePath)
+	if err != nil {
+		return nil, err
+	}
+	// Older cache files predate provider tagging and only contained OpenAI data.
+	cachedProvider := cmp.Or(st.Provider, "openai")
+	st.Provider = cachedProvider
+	if cachedProvider != expectedProvider {
+		return nil, fmt.Errorf("cache contains %s usage, selected provider is %s", cachedProvider, expectedProvider)
+	}
 	return st, nil
 }
 
@@ -182,8 +197,8 @@ func main() {
 	if *details {
 		current, err := fetchAndSave(ctx, prov, cfg.CachePath)
 		if err != nil {
-			// Fallback to cache if available
-			cachedSt, _, cacheErr := cache.Load(cfg.CachePath)
+			// Fall back only when the cache belongs to the selected provider.
+			cachedSt, cacheErr := loadCachedStatus(cfg.CachePath, prov.Name())
 			if cacheErr == nil {
 				if *outputPathFlag != "" {
 					if writeErr := formatter.WriteStatusJSON(*outputPathFlag, cachedSt, nil, options); writeErr != nil {
@@ -209,7 +224,7 @@ func main() {
 		current, err := fetchAndSave(ctx, prov, cfg.CachePath)
 		if err != nil {
 			// If error, check if cache is available for fallback status display
-			cachedSt, _, cacheErr := cache.Load(cfg.CachePath)
+			cachedSt, cacheErr := loadCachedStatus(cfg.CachePath, prov.Name())
 			if cacheErr == nil {
 				formatter.EmitStatus(cachedSt, nil, options, *outputPathFlag)
 				return
