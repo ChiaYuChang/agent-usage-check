@@ -2,13 +2,16 @@
   config,
   lib,
   pkgs,
+  pkgs-unstable,
   ...
 }:
 
 let
   cfg = config.programs.agent-usage-check;
   yamlFormat = pkgs.formats.yaml { };
-  defaultPackage = pkgs.callPackage ./default.nix { };
+  defaultPackage = pkgs-unstable.callPackage ./default.nix {
+    buildGoModule = pkgs-unstable.buildGo127Module;
+  };
 in
 {
   options.programs.agent-usage-check = {
