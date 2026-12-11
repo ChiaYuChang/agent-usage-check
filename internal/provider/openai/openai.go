@@ -20,6 +20,13 @@ const (
 	DefaultAuthFile        = "~/.codex/auth.json"
 )
 
+// Spec declares this provider's fixed identity.
+var Spec = provider.Spec{
+	Name:           "openai",
+	EnvKey:         "OPENAI_ACCESS_TOKEN",
+	CredentialDesc: "ChatGPT/Codex OAuth access token (tokens.access_token from auth.json), not an sk- API key",
+}
+
 type authFile struct {
 	Tokens struct {
 		AccessToken string `json:"access_token"`

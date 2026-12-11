@@ -16,6 +16,10 @@ const (
 	DefaultBinaryPath = "agy"
 )
 
+// Spec declares this provider's fixed identity. It needs no credential: the
+// bundled binary carries its own session.
+var Spec = provider.Spec{Name: "agy"}
+
 type bucketData struct {
 	ID                string  `json:"id"`
 	Name              string  `json:"name"`

@@ -20,6 +20,13 @@ const (
 	DefaultEndpoint = "https://opencode.ai/inference/go/v1/usage"
 )
 
+// Spec declares this provider's fixed identity.
+var Spec = provider.Spec{
+	Name:           "opencode-go",
+	EnvKey:         "OPENCODE_API_KEY",
+	CredentialDesc: "OpenCode Zen / Go API key",
+}
+
 // usageWindow is one quota window as reported by the usage endpoint.
 // percent is the *used* percentage, resetsAt is an RFC3339 timestamp.
 type usageWindow struct {
