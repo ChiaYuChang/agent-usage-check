@@ -54,11 +54,10 @@ func TestNewHTTPClientTimeout(t *testing.T) {
 	}
 }
 
-// TestProvidersDefaultToTheHardenedClient closes the round-2 R4 gap: constructing
-// a provider without an explicit client must still refuse redirects.
-func TestProvidersDefaultToTheHardenedClient(t *testing.T) {
-	// The openai and opencode-go packages expose the client through their
-	// constructor; exercising the policy here keeps the assertion dependency-free.
+// TestDefaultClientPolicy keeps the policy itself pinned. The provider-level
+// fallback is covered by TestDefaultClientRefusesRedirect in the openai and
+// opencodego packages, which construct a provider with no client.
+func TestDefaultClientPolicy(t *testing.T) {
 	client := provider.NewHTTPClient()
 	err := client.CheckRedirect(redirect(t, "https://quota.example.test/usage"),
 		[]*http.Request{redirect(t, "https://quota.example.test/usage")})

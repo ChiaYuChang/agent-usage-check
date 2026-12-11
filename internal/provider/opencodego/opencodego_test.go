@@ -143,3 +143,36 @@ func TestFetchUsageClassifiesFailures(t *testing.T) {
 		t.Errorf("401 = %+v, want UNAUTHORIZED with the upstream hint", status)
 	}
 }
+
+// TestDefaultClientRefusesRedirect covers the round-4 gap: Options.HTTP nil must
+// still refuse a redirect, and nothing exercised that fallback.
+func TestDefaultClientRefusesRedirect(t *testing.T) {
+	var redirected int
+	target := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		redirected++
+		w.Write([]byte(`{"usage":{"rolling":{"percent":10}}}`))
+	}))
+	defer target.Close()
+
+	var origin int
+	origin_ := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		origin++
+		http.Redirect(w, r, target.URL+r.URL.Path, http.StatusFound)
+	}))
+	defer origin_.Close()
+
+	p, err := New(Options{Token: "test-key", Endpoint: origin_.URL + "/usage"}) // HTTP nil on purpose.
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := p.FetchUsage(t.Context()); provider.StatusFrom(err).Code != provider.StatusNetworkError {
+		t.Fatalf("FetchUsage() = %v, want NETWORK_ERROR", err)
+	}
+	if origin != 1 {
+		t.Errorf("origin saw %d requests, want 1", origin)
+	}
+	if redirected != 0 {
+		t.Errorf("the default client followed a redirect (%d requests reached the target)", redirected)
+	}
+}

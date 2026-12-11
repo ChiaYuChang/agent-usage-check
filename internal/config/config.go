@@ -315,11 +315,6 @@ func validateEndpoint(name, raw string) error {
 
 func isASCIIDigit(b byte) bool { return b >= '0' && b <= '9' }
 
-// IsLoopbackHost reports whether host never leaves the machine.
-func IsLoopbackHost(host string) bool {
-	return isLoopback(host)
-}
-
 func isLoopback(host string) bool {
 	if strings.EqualFold(host, "localhost") {
 		return true

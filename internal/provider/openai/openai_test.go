@@ -214,3 +214,41 @@ func newClosedServer(t *testing.T) *httptest.Server {
 	server.Close()
 	return server
 }
+
+// TestDefaultClientRefusesRedirect covers the round-4 gap: Options.HTTP nil must
+// still refuse a redirect, and nothing exercised that fallback.
+func TestDefaultClientRefusesRedirect(t *testing.T) {
+	var redirected int
+	target := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		redirected++
+		w.Write([]byte(`{"rate_limit":{"primary_window":{"remaining_percent":10}}}`))
+	}))
+	defer target.Close()
+
+	var origin int
+	origin_ := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		origin++
+		http.Redirect(w, r, target.URL+r.URL.Path, http.StatusFound)
+	}))
+	defer origin_.Close()
+
+	token, err := provider.TokenOrJSON([]byte("test-token"), ParseToken)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p, err := New(Options{Token: token}) // HTTP nil on purpose: use the default client.
+	if err != nil {
+		t.Fatal(err)
+	}
+	p.usageEndpoint = origin_.URL + "/usage"
+
+	if _, err := p.FetchUsage(t.Context()); provider.StatusFrom(err).Code != provider.StatusNetworkError {
+		t.Fatalf("FetchUsage() = %v, want NETWORK_ERROR", err)
+	}
+	if origin != 1 {
+		t.Errorf("origin saw %d requests, want 1", origin)
+	}
+	if redirected != 0 {
+		t.Errorf("the default client followed a redirect (%d requests reached the target)", redirected)
+	}
+}
