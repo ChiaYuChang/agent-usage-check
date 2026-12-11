@@ -3,6 +3,7 @@ package provider
 import (
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"strings"
 	"testing"
@@ -15,6 +16,12 @@ func response(status int, header map[string]string) *http.Response {
 		h.Set(k, v)
 	}
 	return &http.Response{StatusCode: status, Header: h}
+}
+
+func responseWithBody(status int, body string) *http.Response {
+	resp := response(status, nil)
+	resp.Body = io.NopCloser(strings.NewReader(body))
+	return resp
 }
 
 func TestStatusErrorMapping(t *testing.T) {
@@ -57,6 +64,65 @@ func TestStatusErrorRateLimitRetryAfter(t *testing.T) {
 func TestStatusErrorNilResponse(t *testing.T) {
 	if got := StatusError(nil); got.Code != StatusInternal {
 		t.Errorf("StatusError(nil).Code = %q", got.Code)
+	}
+}
+
+func TestStatusErrorSurfacesUpstreamDetail(t *testing.T) {
+	body := `{"error":{"type":"authentication_error","code":"api_key_expired","message":"This API key has expired. Create a new API key in OpenCode Console."}}`
+
+	got := StatusError(responseWithBody(http.StatusUnauthorized, body))
+	if got.Code != StatusUnauthorized {
+		t.Fatalf("Code = %q", got.Code)
+	}
+	for _, want := range []string{"HTTP 401", "authentication_error", "This API key has expired"} {
+		if !strings.Contains(got.Details, want) {
+			t.Errorf("Details = %q, missing %q", got.Details, want)
+		}
+	}
+}
+
+func TestStatusErrorIgnoresUnrecognisedBodies(t *testing.T) {
+	// Only the documented {error:{type,message}} envelope may be echoed. Plain
+	// text and unrelated fields are dropped entirely.
+	for _, body := range []string{
+		"sk-live-very-secret",
+		`{"foo":"sk-live-very-secret"}`,
+		`{"error":"sk-live-very-secret"}`,
+		`not json at all`,
+		``,
+	} {
+		got := StatusError(responseWithBody(http.StatusUnauthorized, body))
+		if strings.Contains(got.Details, "sk-live") {
+			t.Errorf("Details echoed the body: %q", got.Details)
+		}
+		if !strings.HasPrefix(got.Details, "HTTP 401, credential rejected") {
+			t.Errorf("Details = %q, want the generic prefix", got.Details)
+		}
+	}
+}
+
+func TestStatusErrorSanitisesAndTruncatesDetail(t *testing.T) {
+	long := strings.Repeat("x", maxErrorDetailRunes+50)
+	body := `{"error":{"type":"bad\nnews","message":"line one\nline two ` + long + `"}}`
+
+	got := StatusError(responseWithBody(http.StatusForbidden, body))
+	if strings.ContainsAny(got.Details, "\n\r") {
+		t.Errorf("Details contains a line break: %q", got.Details)
+	}
+	if !strings.Contains(got.Details, "bad news") {
+		t.Errorf("Details = %q, want collapsed whitespace", got.Details)
+	}
+	if len([]rune(got.Details)) > len(got.Details)-1 && !strings.HasSuffix(got.Details, "...") {
+		t.Errorf("long detail was not truncated: %.80q", got.Details)
+	}
+}
+
+func TestStatusErrorBoundedRead(t *testing.T) {
+	// A body larger than the limit must not be read in full, and must not panic.
+	huge := `{"error":{"type":"upstream","message":"` + strings.Repeat("y", maxErrorBodyBytes*2) + `"}}`
+	got := StatusError(responseWithBody(http.StatusInternalServerError, huge))
+	if got.Code != StatusUpstreamError {
+		t.Fatalf("Code = %q", got.Code)
 	}
 }
 

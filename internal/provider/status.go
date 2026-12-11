@@ -1,8 +1,10 @@
 package provider
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"strconv"
 	"strings"
@@ -71,33 +73,108 @@ func StatusFrom(err error) Status {
 	return Status{Code: StatusInternal, Details: err.Error()}
 }
 
-// StatusError maps a non-2xx HTTP response onto a Status. The response body is
-// deliberately ignored: upstream error payloads are not trustworthy, and they
-// must never end up in our diagnostics.
+const (
+	// maxErrorBodyBytes bounds how much of an error response we ever read.
+	maxErrorBodyBytes = 4 << 10
+	// maxErrorDetailRunes bounds the upstream text we echo back.
+	maxErrorDetailRunes = 200
+)
+
+// upstreamError is the only response shape whose contents we echo. Anything
+// else is ignored, so arbitrary upstream text cannot reach our diagnostics.
+type upstreamError struct {
+	Error struct {
+		Type    string `json:"type"`
+		Message string `json:"message"`
+	} `json:"error"`
+}
+
+// StatusError maps a non-2xx HTTP response onto a Status. It reads a bounded
+// slice of the response body to recover the documented error envelope, because
+// upstreams often explain the failure better than we can (for example
+// api_key_expired with a pointer to where the key is managed). The body is
+// consumed; callers must not read it afterwards.
 func StatusError(resp *http.Response) *Status {
 	if resp == nil {
 		return &Status{Code: StatusInternal, Details: "nil response"}
 	}
 
+	detail := upstreamDetail(resp)
+
 	switch resp.StatusCode {
 	case http.StatusUnauthorized:
-		return &Status{Code: StatusUnauthorized, Details: "HTTP 401, credential rejected"}
+		return withUpstream(&Status{Code: StatusUnauthorized, Details: "HTTP 401, credential rejected"}, detail)
 	case http.StatusForbidden:
-		return &Status{Code: StatusForbidden, Details: "HTTP 403, no active subscription for this credential"}
+		return withUpstream(&Status{Code: StatusForbidden, Details: "HTTP 403, no active subscription for this credential"}, detail)
 	case http.StatusNotFound:
-		return &Status{Code: StatusNotFound, Details: "HTTP 404, endpoint may have moved"}
+		return withUpstream(&Status{Code: StatusNotFound, Details: "HTTP 404, endpoint may have moved"}, detail)
 	case http.StatusTooManyRequests:
 		status := &Status{Code: StatusRateLimited, Details: "HTTP 429, wait before retrying"}
 		if wait, ok := retryAfter(resp.Header.Get("Retry-After")); ok && wait > 0 {
 			status.Details = fmt.Sprintf("HTTP 429, retry after %s", humanDuration(wait))
 		}
-		return status
+		return withUpstream(status, detail)
 	}
 
 	if resp.StatusCode >= http.StatusInternalServerError {
-		return &Status{Code: StatusUpstreamError, Details: fmt.Sprintf("HTTP %d, retry later", resp.StatusCode)}
+		return withUpstream(&Status{Code: StatusUpstreamError, Details: fmt.Sprintf("HTTP %d, retry later", resp.StatusCode)}, detail)
 	}
-	return &Status{Code: StatusInternal, Details: fmt.Sprintf("unexpected HTTP status %d", resp.StatusCode)}
+	return withUpstream(&Status{Code: StatusInternal, Details: fmt.Sprintf("unexpected HTTP status %d", resp.StatusCode)}, detail)
+}
+
+// withUpstream appends the extracted upstream hint, if any.
+func withUpstream(status *Status, detail string) *Status {
+	if detail != "" {
+		status.Details += ": " + detail
+	}
+	return status
+}
+
+// upstreamDetail extracts "type: message" from the documented error envelope.
+// A body that does not match is silently ignored rather than echoed.
+func upstreamDetail(resp *http.Response) string {
+	if resp.Body == nil {
+		return ""
+	}
+	body, err := io.ReadAll(io.LimitReader(resp.Body, maxErrorBodyBytes))
+	if err != nil {
+		return ""
+	}
+
+	var envelope upstreamError
+	if err := json.Unmarshal(body, &envelope); err != nil {
+		return ""
+	}
+
+	parts := make([]string, 0, 2)
+	if kind := sanitiseUpstream(envelope.Error.Type); kind != "" {
+		parts = append(parts, kind)
+	}
+	if message := sanitiseUpstream(envelope.Error.Message); message != "" {
+		parts = append(parts, message)
+	}
+	return strings.Join(parts, ": ")
+}
+
+// sanitiseUpstream collapses whitespace, drops control runes and truncates, so
+// the result is one safe line.
+func sanitiseUpstream(s string) string {
+	cleaned := strings.Map(func(r rune) rune {
+		switch {
+		case r == '\n' || r == '\r' || r == '\t':
+			return ' '
+		case r < 0x20 || r == 0x7f:
+			return -1
+		}
+		return r
+	}, s)
+
+	cleaned = strings.Join(strings.Fields(cleaned), " ")
+	runes := []rune(cleaned)
+	if len(runes) > maxErrorDetailRunes {
+		return string(runes[:maxErrorDetailRunes]) + "..."
+	}
+	return cleaned
 }
 
 // retryAfter parses the two forms RFC 9110 allows: delta-seconds and HTTP-date.
