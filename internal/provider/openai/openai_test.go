@@ -164,3 +164,53 @@ func newTestProvider(t *testing.T, server *httptest.Server, raw string) *Provide
 	p.creditsEndpoint = server.URL + "/credits"
 	return p
 }
+
+// TestFetchUsageClassifiesFailures is the round-2 T1 gap: the OpenAI transport and
+// parse classifications had no test, so reverting them stayed green.
+func TestFetchUsageClassifiesFailures(t *testing.T) {
+	t.Run("transport", func(t *testing.T) {
+		p := newTestProvider(t, newClosedServer(t), "test-token")
+		_, err := p.FetchUsage(t.Context())
+		if got := provider.StatusFrom(err).Code; got != provider.StatusNetworkError {
+			t.Errorf("transport failure = %q, want NETWORK_ERROR (%v)", got, err)
+		}
+	})
+
+	t.Run("parse", func(t *testing.T) {
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Write([]byte("not json"))
+		}))
+		defer server.Close()
+
+		p := newTestProvider(t, server, "test-token")
+		_, err := p.FetchUsage(t.Context())
+		if got := provider.StatusFrom(err).Code; got != provider.StatusParseFailed {
+			t.Errorf("parse failure = %q, want PARSE_FAILED (%v)", got, err)
+		}
+	})
+
+	t.Run("credentials endpoint failure keeps usage", func(t *testing.T) {
+		mux := http.NewServeMux()
+		mux.HandleFunc("/usage", func(w http.ResponseWriter, r *http.Request) {
+			w.Write([]byte(`{"rate_limit":{"primary_window":{"remaining_percent":85}}}`))
+		})
+		mux.HandleFunc("/credits", func(w http.ResponseWriter, r *http.Request) {
+			http.Error(w, "denied", http.StatusForbidden)
+		})
+		server := httptest.NewServer(mux)
+		defer server.Close()
+
+		p := newTestProvider(t, server, "test-token")
+		if _, err := p.FetchUsage(t.Context()); err != nil {
+			t.Errorf("credits failure must not affect the usage fetch: %v", err)
+		}
+	})
+}
+
+// newClosedServer returns a server whose URL no longer accepts connections.
+func newClosedServer(t *testing.T) *httptest.Server {
+	t.Helper()
+	server := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
+	server.Close()
+	return server
+}

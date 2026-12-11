@@ -97,3 +97,40 @@ func TestTokenOrJSONEmpty(t *testing.T) {
 		t.Error("blank credential accepted")
 	}
 }
+
+// TestTokenOrJSONBOMDocument covers a UTF-8 BOM: it defeats json.Valid, and
+// treating the file as a bare key would send the whole document — including a
+// refresh token — as the bearer credential.
+func TestTokenOrJSONBOMDocument(t *testing.T) {
+	document := append([]byte{0xEF, 0xBB, 0xBF}, []byte(`{"tokens":{"access_token":"from-document","refresh_token":"fake-refresh-secret"}}`)...)
+
+	got, err := TokenOrJSON(document, parseDocument)
+	if err != nil {
+		t.Fatalf("BOM document rejected: %v", err)
+	}
+	if got.Raw() != "from-document" {
+		t.Errorf("BOM document produced %q, want only the access token", got.Raw())
+	}
+}
+
+// TestTokenOrJSONRejectsMalformedDocument covers document-looking input that
+// does not parse: sending it as a token leaks the whole payload.
+func TestTokenOrJSONRejectsMalformedDocument(t *testing.T) {
+	cases := map[string]string{
+		"truncated object":   `{"tokens":{"access_token":"fake-secret"`,
+		"truncated array":    `[{"refresh_token":"fake-secret"}`,
+		"unterminated quote": `"fake-secret`,
+		"BOM plus garbage":   "\xef\xbb\xbf{\"refresh_token\":\"fake-secret\"",
+	}
+
+	for name, raw := range cases {
+		got, err := TokenOrJSON([]byte(raw), parseDocument)
+		if err == nil {
+			t.Errorf("%s: accepted as a token: %q", name, got.Raw())
+			continue
+		}
+		if strings.Contains(err.Error(), "fake-secret") {
+			t.Errorf("%s: error echoed the payload: %v", name, err)
+		}
+	}
+}

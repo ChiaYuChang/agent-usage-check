@@ -227,8 +227,17 @@ func validateDisplayFormat(format string) error {
 		for i < len(format) && strings.ContainsRune("+-# 0", rune(format[i])) {
 			i++
 		}
-		for i < len(format) && (format[i] == '.' || (format[i] >= '0' && format[i] <= '9')) {
+		for i < len(format) && isASCIIDigit(format[i]) {
 			i++
+		}
+		// At most one precision, and only after the width. Accepting any run of
+		// digits and dots would let "%1.2.3s" through and leak a fmt diagnostic
+		// into the rendered status.
+		if i < len(format) && format[i] == '.' {
+			i++
+			for i < len(format) && isASCIIDigit(format[i]) {
+				i++
+			}
 		}
 		if i >= len(format) {
 			return fmt.Errorf("display.format: incomplete verb in %q", format)
@@ -303,6 +312,8 @@ func validateEndpoint(name, raw string) error {
 	}
 	return fmt.Errorf("providers.%s.endpoint: must use https, got %q", name, raw)
 }
+
+func isASCIIDigit(b byte) bool { return b >= '0' && b <= '9' }
 
 // IsLoopbackHost reports whether host never leaves the machine.
 func IsLoopbackHost(host string) bool {

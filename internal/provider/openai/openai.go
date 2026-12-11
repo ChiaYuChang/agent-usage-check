@@ -116,14 +116,14 @@ func getJSON(ctx context.Context, client *http.Client, endpoint, token string, d
 
 	response, err := client.Do(request)
 	if err != nil {
-		return &provider.Status{Code: provider.StatusNetworkError, Details: err.Error()}
+		return provider.NetworkError(err)
 	}
 	defer func() { _ = response.Body.Close() }()
 	if response.StatusCode < http.StatusOK || response.StatusCode >= http.StatusMultipleChoices {
 		return provider.StatusError(response)
 	}
 	if err := json.NewDecoder(response.Body).Decode(destination); err != nil {
-		return &provider.Status{Code: provider.StatusParseFailed, Details: err.Error()}
+		return &provider.Status{Code: provider.StatusParseFailed, Details: "response is not the expected JSON"}
 	}
 	return nil
 }

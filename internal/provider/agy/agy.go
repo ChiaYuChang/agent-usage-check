@@ -130,7 +130,7 @@ func (p *Provider) FetchUsage(ctx context.Context) (*provider.UsageStatus, error
 
 	var resp agyResponse
 	if err := json.Unmarshal(output, &resp); err != nil {
-		return nil, &provider.Status{Code: provider.StatusParseFailed, Details: err.Error()}
+		return nil, &provider.Status{Code: provider.StatusParseFailed, Details: "agy did not print the expected JSON"}
 	}
 
 	now := time.Now()

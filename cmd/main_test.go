@@ -2,14 +2,18 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 
 	"agent-usage-check/internal/formatter"
+	"agent-usage-check/internal/provider"
 )
 
 func writeConfigFile(t *testing.T, body string) string {
@@ -96,8 +100,8 @@ func TestRunConfigParseFailureHasNoStdout(t *testing.T) {
 	if stdout.Len() != 0 {
 		t.Errorf("stdout = %q, want empty", stdout.String())
 	}
-	if !strings.Contains(stderr.String(), "") && stderr.Len() != 0 {
-		t.Errorf("stderr should be empty here, the caller prints: %q", stderr.String())
+	if stderr.Len() != 0 {
+		t.Errorf("run must not print a parse diagnostic; the caller owns it: %q", stderr.String())
 	}
 }
 
@@ -142,5 +146,179 @@ providers:
 	}
 	if status["code"] != "CONFIG_ERROR" {
 		t.Errorf("status.code = %v, want CONFIG_ERROR: an unreadable file is not an internal bug", status["code"])
+	}
+}
+
+// TestRunRefusesCrossHostRedirect is the round-2 T3 gap: the redirect tests
+// exercised the callback directly, so replacing the production client inside run
+// stayed green. Two loopback servers make the difference observable.
+func TestRunRefusesCrossHostRedirect(t *testing.T) {
+	var redirected int
+	target := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		redirected++
+		w.Write([]byte(`{"usage":{"rolling":{"percent":1}}}`))
+	}))
+	defer target.Close()
+
+	var initial int
+	origin := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		initial++
+		http.Redirect(w, r, target.URL+r.URL.Path, http.StatusFound)
+	}))
+	defer origin.Close()
+
+	path := writeConfigFile(t, "format: json\nproviders:\n  opencode-go:\n    auth: text://fake-token\n    endpoint: "+origin.URL+"/usage\n")
+
+	var stdout, stderr bytes.Buffer
+	err := run(t.Context(), options{configPath: path}, &stdout, &stderr)
+	if !errors.Is(err, formatter.ErrReported) {
+		t.Fatalf("run() = %v, want ErrReported", err)
+	}
+	if initial != 1 {
+		t.Errorf("origin saw %d requests, want 1", initial)
+	}
+	if redirected != 0 {
+		t.Errorf("the redirect was followed (%d requests reached the other host)", redirected)
+	}
+
+	var document map[string]any
+	if err := json.Unmarshal(stdout.Bytes(), &document); err != nil {
+		t.Fatalf("stdout is not valid JSON: %v (%q)", err, stdout.String())
+	}
+	status, ok := document["status"].(map[string]any)
+	if !ok || status["code"] != "NETWORK_ERROR" {
+		t.Errorf("status = %v, want NETWORK_ERROR", document["status"])
+	}
+	if strings.Contains(stdout.String(), "fake-token") || strings.Contains(stderr.String(), "fake-token") {
+		t.Error("output leaked the credential")
+	}
+}
+
+// fakeReporter is a provider that also reports credits.
+type fakeReporter struct {
+	credits    []provider.Credit
+	creditsErr error
+	calls      int
+}
+
+func (f *fakeReporter) Name() string { return "fake" }
+
+func (f *fakeReporter) FetchUsage(context.Context) (*provider.UsageStatus, error) {
+	return &provider.UsageStatus{Provider: "fake"}, nil
+}
+
+func (f *fakeReporter) FetchCredits(context.Context) ([]provider.Credit, error) {
+	f.calls++
+	if f.creditsErr != nil {
+		return nil, f.creditsErr
+	}
+	return f.credits, nil
+}
+
+// detailsOnly does not implement CreditReporter.
+type detailsOnly struct{}
+
+func (detailsOnly) Name() string { return "plain" }
+
+func (detailsOnly) FetchUsage(context.Context) (*provider.UsageStatus, error) {
+	return &provider.UsageStatus{Provider: "plain"}, nil
+}
+
+// TestDetailsReportFetchesCredits is the round-2 T4 gap: disabling the
+// CreditReporter branch inside run stayed green.
+func TestDetailsReportFetchesCredits(t *testing.T) {
+	usage := &provider.UsageStatus{
+		Provider: "fake",
+		Primary:  &provider.Window{},
+	}
+	reporter := &fakeReporter{credits: []provider.Credit{{Status: "available"}}}
+	display := formatter.DisplayOptions{RemainingChar: "#", UsedChar: "-"}
+
+	report := detailsReport(t.Context(), reporter, usage, display)
+	if reporter.calls != 1 {
+		t.Errorf("FetchCredits called %d times, want 1", reporter.calls)
+	}
+	if !strings.Contains(report, "Reload Token") || !strings.Contains(report, "#001") {
+		t.Errorf("report omits the reload tokens:\n%s", report)
+	}
+	if usage.Credits == nil {
+		t.Error("credits were not attached to the usage")
+	}
+}
+
+func TestDetailsReportSurvivesCreditsFailure(t *testing.T) {
+	usage := &provider.UsageStatus{Provider: "fake", Primary: &provider.Window{RemainingPercent: intPtrLocal(85)}}
+	reporter := &fakeReporter{creditsErr: errors.New("boom")}
+	display := formatter.DisplayOptions{RemainingChar: "#", UsedChar: "-"}
+
+	report := detailsReport(t.Context(), reporter, usage, display)
+	if !strings.Contains(report, "5h: 85% remaining") {
+		t.Errorf("a credits failure destroyed the quota report:\n%s", report)
+	}
+	if strings.Contains(report, "Reload Token") {
+		t.Errorf("an unavailable endpoint must not read as an empty list:\n%s", report)
+	}
+	if usage.Credits != nil {
+		t.Error("a failed fetch must leave Credits nil")
+	}
+}
+
+func TestDetailsReportSkipsNonReporters(t *testing.T) {
+	usage := &provider.UsageStatus{Provider: "plain"}
+	report := detailsReport(t.Context(), detailsOnly{}, usage, formatter.DisplayOptions{RemainingChar: "#", UsedChar: "-"})
+	if usage.Credits != nil {
+		t.Error("a provider without CreditReporter must not gain credits")
+	}
+	if !strings.Contains(report, "Query time:") {
+		t.Errorf("report missing:\n%s", report)
+	}
+}
+
+func intPtrLocal(v int) *int { return &v }
+
+func writeTokenFile(t *testing.T, body string) string {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "auth.json")
+	if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return path
+}
+
+// TestRunDoesNotLeakRedirectCredentials is the round-2 R12 end-to-end case: a
+// rejected redirect still produces a *url.Error wrapping the whole URL, so an
+// unsanitised Details field would print a password to stdout and stderr.
+func TestRunDoesNotLeakRedirectCredentials(t *testing.T) {
+	var origin *httptest.Server
+	origin = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		// Same host and port, but userinfo added: the policy refuses it.
+		host := strings.TrimPrefix(origin.URL, "http://")
+		http.Redirect(w, r, "http://user:fake-password@"+host+"/usage", http.StatusFound)
+	}))
+	defer origin.Close()
+
+	path := writeConfigFile(t, "format: json\nproviders:\n  opencode-go:\n    auth: text://fake-token\n    endpoint: "+origin.URL+"/usage\n")
+
+	var stdout, stderr bytes.Buffer
+	if err := run(t.Context(), options{configPath: path}, &stdout, &stderr); !errors.Is(err, formatter.ErrReported) {
+		t.Fatalf("run() = %v, want ErrReported", err)
+	}
+
+	for _, stream := range []string{stdout.String(), stderr.String()} {
+		if strings.Contains(stream, "fake-password") {
+			t.Errorf("output leaked the redirect password: %q", stream)
+		}
+		if strings.Contains(stream, "fake-token") {
+			t.Errorf("output leaked the credential: %q", stream)
+		}
+	}
+
+	var document map[string]any
+	if err := json.Unmarshal(stdout.Bytes(), &document); err != nil {
+		t.Fatalf("stdout is not valid JSON: %v (%q)", err, stdout.String())
+	}
+	status, ok := document["status"].(map[string]any)
+	if !ok || status["code"] != "NETWORK_ERROR" {
+		t.Errorf("status = %v, want NETWORK_ERROR", document["status"])
 	}
 }

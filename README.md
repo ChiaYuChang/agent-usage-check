@@ -254,9 +254,9 @@ section.
 
 | Guarantee | Detail |
 | --- | --- |
-| One run, one upstream call | There is no cache, so each invocation performs one fetch. A status bar calling this every 5 seconds will perform 17 280 fetches a day: set the bar's interval to 60 s or more, ideally 900 s. The single exception is `--details` on `openai`, which makes one additional request for reload tokens; if that request fails the quota report is still printed, only the token section disappears. |
-| `stdout` is always valid | Even a failed fetch produces parseable output in the selected format. |
-| `stderr` carries the reason | Written once. |
+| One run, one upstream call | There is no cache, so each invocation performs one fetch. A status bar calling this every 5 seconds will perform 17 280 fetches a day: set the bar's interval to 60 s or more, ideally 900 s. Two things can add requests: `--details` on `openai` fetches reload tokens from a second endpoint (if that request fails the quota report is still printed, and the token section is left out rather than reported as empty), and a server-chosen redirect that the policy allows — same host, no scheme downgrade — is one more round trip. Both are excluded from the "one request" budget above. |
+| `stdout` carries a document once the configuration is valid | A credential, construction or fetch failure still produces parseable output in the selected format, so a consumer can always parse stdout. Failures *before* that point — an unparsable configuration file, a rejected setting, a `default_provider` that names a missing block — exit 1 with an empty stdout and the reason on stderr, because the requested format itself may be what is invalid. `--details` on a fetch failure writes nothing to stdout. |
+| `stderr` carries the reason | Written exactly once per failure. |
 | Exit code | `0` on success, `1` on a fetch or configuration failure, `2` on a usage error. |
 
 ## Environment variables

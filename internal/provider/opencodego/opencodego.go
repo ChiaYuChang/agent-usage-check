@@ -175,7 +175,7 @@ func (p *Provider) FetchUsage(ctx context.Context) (*provider.UsageStatus, error
 
 	resp, err := client.Do(req)
 	if err != nil {
-		return nil, &provider.Status{Code: provider.StatusNetworkError, Details: err.Error()}
+		return nil, provider.NetworkError(err)
 	}
 	defer func() { _ = resp.Body.Close() }()
 
@@ -185,7 +185,7 @@ func (p *Provider) FetchUsage(ctx context.Context) (*provider.UsageStatus, error
 
 	var usage usageResponse
 	if err := json.NewDecoder(resp.Body).Decode(&usage); err != nil {
-		return nil, &provider.Status{Code: provider.StatusParseFailed, Details: err.Error()}
+		return nil, &provider.Status{Code: provider.StatusParseFailed, Details: "response is not the expected JSON"}
 	}
 
 	now := time.Now()

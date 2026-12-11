@@ -152,15 +152,7 @@ func run(ctx context.Context, opts options, stdout, stderr io.Writer) error {
 			fmt.Fprintf(stderr, "agent-usage-check: %s\n", status.Error())
 			return formatter.ErrReported
 		}
-		// Reload tokens live behind a second endpoint and only the detail report
-		// shows them. A failure here must not hide the quota data we already have,
-		// so it only removes the token section.
-		if reporter, ok := impl.(provider.CreditReporter); ok {
-			if credits, creditErr := reporter.FetchCredits(ctx); creditErr == nil {
-				usage.Credits = credits
-			}
-		}
-		fmt.Fprint(stdout, formatter.Report(usage, time.Now(), display))
+		fmt.Fprint(stdout, detailsReport(ctx, impl, usage, display))
 		return nil
 	}
 
@@ -197,6 +189,19 @@ func loadConfig(path string, cfg *config.Config, required bool) error {
 		return nil
 	}
 	return err
+}
+
+// detailsReport renders the detail report. Reload tokens live behind a second
+// endpoint and only this report shows them, so the extra request happens here and
+// nowhere else. A failure leaves Credits nil, which the formatter renders as "no
+// token section" rather than "none available": an outage is not an empty list.
+func detailsReport(ctx context.Context, impl provider.Provider, usage *provider.UsageStatus, display formatter.DisplayOptions) string {
+	if reporter, ok := impl.(provider.CreditReporter); ok {
+		if credits, err := reporter.FetchCredits(ctx); err == nil {
+			usage.Credits = credits
+		}
+	}
+	return formatter.Report(usage, time.Now(), display)
 }
 
 // asConfigError classifies a startup failure as CONFIG_ERROR. The resolver and

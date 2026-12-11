@@ -178,6 +178,13 @@ func Report(st *provider.UsageStatus, now time.Time, options DisplayOptions) str
 	output.WriteString(WindowDetails("5h", st.Primary, options))
 	output.WriteString("\n\n")
 	output.WriteString(WindowDetails("1w", st.Secondary, options))
+
+	// Credits are nil when the endpoint could not be read, and an empty non-nil
+	// slice when it was read and reported nothing. Collapsing the two would claim
+	// "None available" for an outage.
+	if st.Credits == nil {
+		return output.String()
+	}
 	output.WriteString("\n\nReload Token\n")
 
 	index := 0

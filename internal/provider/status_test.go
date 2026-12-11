@@ -5,6 +5,7 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"net/url"
 	"strings"
 	"testing"
 	"time"
@@ -245,5 +246,34 @@ func TestStatusJSONShape(t *testing.T) {
 	}
 	if string(blob) != `{"code":"RATE_LIMITED","details":"HTTP 429"}` {
 		t.Errorf("marshals to %s, want code and details", blob)
+	}
+}
+
+// TestNetworkErrorHidesURLis the round-2 R12 regression: a *url.Error wraps the
+// whole URL, so echoing it puts a password or an api_key into stdout and stderr.
+func TestNetworkErrorHidesURL(t *testing.T) {
+	cases := map[string]error{
+		"userinfo": &url.Error{Op: "Get", URL: "https://user:fake-password@quota.example.test/path", Err: errors.New("refusing redirect that adds credentials")},
+		"query":    &url.Error{Op: "Get", URL: "https://quota.example.test/path?api_key=fake-query-secret", Err: errors.New("dial tcp: i/o timeout")},
+		"plain":    errors.New("dial tcp: i/o timeout"),
+	}
+
+	for name, err := range cases {
+		status := NetworkError(err)
+		if status.Code != StatusNetworkError {
+			t.Errorf("%s: Code = %q", name, status.Code)
+		}
+		for _, secret := range []string{"fake-password", "fake-query-secret", "https://"} {
+			if strings.Contains(status.Details, secret) {
+				t.Errorf("%s: Details leaked %q: %q", name, secret, status.Details)
+			}
+		}
+		if strings.TrimSpace(status.Details) == "" {
+			t.Errorf("%s: Details is empty, the cause was lost", name)
+		}
+	}
+
+	if got := NetworkError(nil); got.Code != StatusNetworkError || got.Details == "" {
+		t.Errorf("NetworkError(nil) = %+v", got)
 	}
 }

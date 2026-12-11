@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"strconv"
 	"strings"
 	"time"
@@ -87,6 +88,25 @@ type upstreamError struct {
 		Type    string `json:"type"`
 		Message string `json:"message"`
 	} `json:"error"`
+}
+
+// NetworkError classifies a transport failure without echoing the request URL.
+// A *url.Error wraps the URL, which can carry userinfo or query parameters, so
+// only the underlying cause is kept; failing to sanitise here would print a
+// password or an api_key into both stdout and stderr.
+func NetworkError(err error) *Status {
+	detail := "request failed"
+	if err != nil {
+		cause := err
+		var urlErr *url.Error
+		if errors.As(err, &urlErr) && urlErr.Err != nil {
+			cause = urlErr.Err
+		}
+		if sanitised := sanitiseUpstream(cause.Error()); sanitised != "" {
+			detail = sanitised
+		}
+	}
+	return &Status{Code: StatusNetworkError, Details: detail}
 }
 
 // StatusError maps a non-2xx HTTP response onto a Status. It reads a bounded

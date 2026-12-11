@@ -430,3 +430,31 @@ func TestDisplayFormatGrammar(t *testing.T) {
 		}
 	}
 }
+
+// TestDisplayFormatRejectsMalformedPrecision is the round-2 R7 regression: the
+// grammar must accept at most one precision, otherwise fmt diagnostics reach the
+// rendered status bar.
+func TestDisplayFormatRejectsMalformedPrecision(t *testing.T) {
+	for _, format := range []string{
+		"%..s %s %s",
+		"%1.2.3s %s %s",
+		"%.2.s %s %s",
+	} {
+		if err := validateDisplayFormat(format); err == nil {
+			t.Errorf("validateDisplayFormat(%q) = nil, want an error", format)
+		}
+	}
+
+	// Legitimate width/precision combinations must still be accepted.
+	for _, format := range []string{
+		"%+-#08.3s %s %s",
+		"%.s %s %s",
+		"%2s %s %s",
+		"%-4.1s%s%s",
+		"%.s.s %s %s", // "%.s" verb followed by the literal ".s"
+	} {
+		if err := validateDisplayFormat(format); err != nil {
+			t.Errorf("validateDisplayFormat(%q) = %v, want nil", format, err)
+		}
+	}
+}
