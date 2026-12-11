@@ -30,6 +30,12 @@ jobs:
             exit 1
           fi
 
+      - name: Check module files are tidy
+        run: |
+          set -eu
+          go mod tidy
+          git diff --exit-code -- go.mod go.sum
+
       - name: Run unit and matrix tests
         run: go test -v ./...
 

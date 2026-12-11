@@ -6,6 +6,16 @@ result
 cache.json
 config.yaml
 
+# Local working notes & generated tool output
+/plan.md
+/repomix-output.xml
+
+# Dependencies are managed by go.mod / go.sum
+/vendor/
+
+# Local pre-refactor reference data
+/.baseline/
+
 # OS / IDE
 .DS_Store
 .idea/
