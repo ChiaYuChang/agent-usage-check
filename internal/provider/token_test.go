@@ -89,6 +89,42 @@ func TestTokenOrJSONUnquotesJSONString(t *testing.T) {
 	}
 }
 
+// TestTokenOrJSONRepeatedBOM covers the round-3 residual: stripping a single BOM
+// leaves a second one, which defeats document detection.
+func TestTokenOrJSONRepeatedBOM(t *testing.T) {
+	body := []byte(`{"tokens":{"access_token":"from-document","refresh_token":"fake-refresh-secret"}}`)
+	document := append(append(append([]byte{}, 0xEF, 0xBB, 0xBF), 0xEF, 0xBB, 0xBF), body...)
+
+	got, err := TokenOrJSON(document, parseDocument)
+	if err != nil {
+		t.Fatalf("double-BOM document rejected: %v", err)
+	}
+	if got.Raw() != "from-document" {
+		t.Errorf("double-BOM document produced %q, want only the access token", got.Raw())
+	}
+}
+
+// TestTokenOrJSONRejectsNonUTF8 keeps a UTF-16 or NUL-bearing file off the wire.
+func TestTokenOrJSONRejectsNonUTF8(t *testing.T) {
+	utf16 := []byte{0xFF, 0xFE, '{', 0x00, '"', 0x00, 'r', 0x00, 'e', 0x00, 'f', 0x00, '"', 0x00, ':', 0x00, '1', 0x00, '}', 0x00}
+	cases := map[string][]byte{
+		"utf16 with marker": utf16,
+		"utf16 without":     []byte("{'refresh_token':'fake-secret'}\x00"),
+		"embedded nul":      []byte("sk-live\x00-secret"),
+	}
+
+	for name, raw := range cases {
+		got, err := TokenOrJSON(raw, parseDocument)
+		if err == nil {
+			t.Errorf("%s: accepted as a token: %q", name, got.Raw())
+			continue
+		}
+		if strings.Contains(err.Error(), "fake-secret") {
+			t.Errorf("%s: error echoed the payload: %v", name, err)
+		}
+	}
+}
+
 func TestTokenOrJSONEmpty(t *testing.T) {
 	if _, err := TokenOrJSON(nil, parseDocument); err == nil {
 		t.Error("nil credential accepted")
