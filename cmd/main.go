@@ -10,7 +10,6 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
-	"net/http"
 	"os"
 	"os/signal"
 	"strings"
@@ -109,7 +108,7 @@ func run(ctx context.Context, opts options, stdout, stderr io.Writer) error {
 	}
 	cfg.ApplyFlags(opts.provider, opts.format)
 
-	client := newHTTPClient()
+	client := provider.NewHTTPClient()
 	if err := cfg.Validate(specNames(client), creds); err != nil {
 		return err
 	}
@@ -221,33 +220,6 @@ func emitFailure(stdout, stderr io.Writer, name string, display formatter.Displa
 		return emitErr
 	}
 	return formatter.ErrReported
-}
-
-// newHTTPClient returns the client used for every provider call. Redirects are
-// re-validated because the configured endpoint's own policy cannot cover where a
-// server chooses to send us next: a same-host HTTPS to HTTP redirect would
-// otherwise put the bearer token on cleartext transport.
-func newHTTPClient() *http.Client {
-	return &http.Client{
-		Timeout: 15 * time.Second,
-		CheckRedirect: func(req *http.Request, via []*http.Request) error {
-			if len(via) >= 5 {
-				return errors.New("stopped after 5 redirects")
-			}
-			origin := via[0].URL
-			target := req.URL
-			if target.Host != origin.Host {
-				return fmt.Errorf("refusing cross-host redirect to %s", target.Host)
-			}
-			if target.Scheme != "https" && !(target.Scheme == "http" && config.IsLoopbackHost(target.Hostname())) {
-				return fmt.Errorf("refusing redirect to %s", target.Scheme)
-			}
-			if target.User != nil {
-				return errors.New("refusing redirect that adds credentials")
-			}
-			return nil
-		},
-	}
 }
 
 // newCredentialSet registers the supported auth:// schemes. Env names are never

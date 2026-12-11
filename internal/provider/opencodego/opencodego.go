@@ -70,7 +70,7 @@ func New(opts Options) (*Provider, error) {
 	}
 	client := opts.HTTP
 	if client == nil {
-		client = &http.Client{Timeout: 15 * time.Second}
+		client = provider.NewHTTPClient()
 	}
 	return &Provider{
 		token:      opts.Token,
@@ -162,7 +162,7 @@ func (p *Provider) FetchUsage(ctx context.Context) (*provider.UsageStatus, error
 	}
 	client := p.httpClient
 	if client == nil {
-		client = &http.Client{Timeout: 15 * time.Second}
+		client = provider.NewHTTPClient()
 	}
 
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
