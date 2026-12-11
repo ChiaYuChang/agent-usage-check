@@ -29,14 +29,25 @@ func TokenOrJSON(raw []byte, parse func([]byte) (string, error)) (secret.Secret,
 	}
 
 	token, err := parse(trimmed)
-	if err != nil {
-		// The parser's message never contains the document, so this is safe to
-		// surface.
-		return "", fmt.Errorf("credential document is unusable: %w", err)
+	if err == nil {
+		if token = strings.TrimSpace(token); token == "" {
+			return "", errors.New("credential document contains an empty token")
+		}
+		return secret.Secret(token), nil
 	}
-	token = strings.TrimSpace(token)
-	if token == "" {
+
+	// A JSON string is a quoted bare key, which secret tooling commonly writes
+	// when a value is piped through jq without -r. Unwrap it rather than rejecting
+	// a perfectly usable credential.
+	var quoted string
+	if quoteErr := json.Unmarshal(trimmed, &quoted); quoteErr == nil {
+		if unquoted := strings.TrimSpace(quoted); unquoted != "" {
+			return secret.Secret(unquoted), nil
+		}
 		return "", errors.New("credential document contains an empty token")
 	}
-	return secret.Secret(token), nil
+
+	// The parser's message describes the schema problem and never contains the
+	// document, so it is safe to surface.
+	return "", fmt.Errorf("credential document is unusable: %w", err)
 }

@@ -71,6 +71,24 @@ func TestTokenOrJSONRejectsUnusableDocument(t *testing.T) {
 	}
 }
 
+// TestTokenOrJSONUnquotesJSONString covers a bare key that secret tooling wrote
+// with quotes, which is not an object but is still a usable credential.
+func TestTokenOrJSONUnquotesJSONString(t *testing.T) {
+	for _, raw := range []string{`"sk-live-quoted"`, `  "sk-live-quoted"  `} {
+		got, err := TokenOrJSON([]byte(raw), parseDocument)
+		if err != nil {
+			t.Fatalf("TokenOrJSON(%q) = %v", raw, err)
+		}
+		if got.Raw() != "sk-live-quoted" {
+			t.Errorf("TokenOrJSON(%q) = %q, want the unquoted key", raw, got.Raw())
+		}
+	}
+
+	if _, err := TokenOrJSON([]byte(`""`), parseDocument); err == nil {
+		t.Error("empty quoted credential accepted")
+	}
+}
+
 func TestTokenOrJSONEmpty(t *testing.T) {
 	if _, err := TokenOrJSON(nil, parseDocument); err == nil {
 		t.Error("nil credential accepted")
