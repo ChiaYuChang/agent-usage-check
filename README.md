@@ -43,9 +43,21 @@ As an overlay, so `pkgs.agent-usage-check` resolves:
 
 ### Home-manager
 
+The module installs the package and writes
+`$XDG_CONFIG_HOME/agent-usage-check/config.yaml` from the `settings` attribute.
+
+#### Minimal: token from the environment
+
 ```nix
 {
-  inputs.agent-usage-check.url = "github:ChiaYuChang/agent-usage-check";
+  inputs = {
+    nixpkgs.url = "github:NixOS/nixpkgs/nixos-unstable";
+    home-manager = {
+      url = "github:nix-community/home-manager";
+      inputs.nixpkgs.follows = "nixpkgs";
+    };
+    agent-usage-check.url = "github:ChiaYuChang/agent-usage-check";
+  };
 
   outputs = { home-manager, agent-usage-check, ... }: {
     homeConfigurations."user" = home-manager.lib.homeManagerConfiguration {
@@ -55,15 +67,12 @@ As an overlay, so `pkgs.agent-usage-check` resolves:
           programs.agent-usage-check = {
             enable = true;
             settings = {
-              default_provider = "opencode-go";
-              format = "json";
-              display.mode = "remaining";
-              providers = {
-                opencode-go.auth = "file:///run/secrets/opencode-go";
-                agy.exec = "agy";
-              };
+              providers.opencode-go = { };
             };
           };
+
+          # The provider reads this itself: providers.opencode-go.auth stays empty.
+          home.sessionVariables.OPENCODE_API_KEY = "…";
         }
       ];
     };
@@ -71,17 +80,69 @@ As an overlay, so `pkgs.agent-usage-check` resolves:
 }
 ```
 
-`settings` is written verbatim to
-`$XDG_CONFIG_HOME/agent-usage-check/config.yaml`. It is deliberately untyped: the
-binary validates the schema with `KnownFields`, so a typo fails at startup with a
-line number, and the schema only lives in one place.
+#### Secrets from a file
 
-The generated file is in the Nix store and therefore world-readable. A credential
-written into `settings` is exposed to every local user — prefer
-`auth = "file:///run/secrets/..."` or the provider's environment variable.
+A credential written into `settings` lands in the Nix store, which is
+world-readable. Point `auth` at a file instead — `sops-nix`:
 
-The module does **not** install a timer. Without a cache, running the tool on a
-schedule has no effect; the status bar's own interval is the schedule.
+```nix
+{ config, ... }:
+{
+  programs.agent-usage-check = {
+    enable = true;
+    settings = {
+      default_provider = "opencode-go";
+      providers = {
+        opencode-go.auth = "file://${config.sops.secrets.opencode-go.path}";
+        agy.exec = "/run/current-system/sw/bin/agy";
+      };
+    };
+  };
+
+  sops.secrets.opencode-go = { };
+}
+```
+
+With `agenix`, `config.age.secrets.<name>.path` is the equivalent. An absolute path
+into your home works too, but it must be spelled out — `~` is never expanded:
+
+```nix
+providers.openai.auth = "file://${config.home.homeDirectory}/.codex/auth.json";
+```
+
+#### What the module does and does not do
+
+- Writes only `config.yaml`; it does not run the tool.
+- `settings` is passed through unchanged. The binary validates it with
+  `KnownFields`, so a typo fails at startup with a line number instead of being
+  silently ignored, and the schema is maintained in one place only.
+- Installs **no timer**. There is no cache, so a schedule would have nothing to do —
+  the status bar's own interval is the schedule.
+- Leaves `settings = { }` alone: with no settings, no file is generated and the
+  binary uses its built-in defaults.
+
+After `home-manager switch`, `~/.config/agent-usage-check/config.yaml` is a symlink
+into the store; `agent-usage-check config`-style inspection is not implemented, so
+`cat` it or `agent-usage-check --details` to sanity-check.
+
+#### Waybar through home-manager
+
+```nix
+{ ... }:
+{
+  programs.waybar.settings.mainBar = {
+    "custom/usage" = {
+      exec = "agent-usage-check --format ashell";
+      interval = 900;              # >= 60; one run costs one upstream request
+      return-type = "json";
+      format = "{}";
+      tooltip = false;
+    };
+  };
+}
+```
+
+Add `"custom/usage"` to `modules-right` (or `modules-left`) as usual.
 
 ### From source
 
@@ -145,6 +206,89 @@ providers:
 | `providers.agy.exec` | string | `agy` |
 | `providers.agy.group` | string | `""` |
 | `providers.opencode-go.endpoint` | URL | the public OpenCode Go endpoint |
+
+### Example configurations
+
+Copy one of these to `$XDG_CONFIG_HOME/agent-usage-check/config.yaml` (or
+`~/.config/agent-usage-check/config.yaml`) and edit the paths.
+
+#### A. Smallest useful config
+
+`$OPENCODE_API_KEY` supplies the credential; everything else is a default.
+
+```yaml
+providers:
+  opencode-go: { }
+```
+
+#### B. All three providers, credentials from files
+
+```yaml
+default_provider: opencode-go
+format: json
+
+providers:
+  openai:
+    auth: file:///home/USER/.codex/auth.json
+  agy: { }
+  opencode-go:
+    auth: file:///home/USER/.local/share/opencode/auth.json
+```
+
+Both `auth.json` files are JSON documents, so only the token inside is used — the
+rest of the file is never sent anywhere. A JSON document that does not match the
+provider's schema is an error rather than being passed along, and a bare token file
+works too.
+
+Omitting a provider block removes that provider; a block with `enabled: false`
+keeps the settings but disables it.
+
+If OpenCode's stored key has expired you get `UNAUTHORIZED` with the upstream
+explanation:
+
+```json
+{"provider":"opencode-go","icon":"","status":{"code":"UNAUTHORIZED","details":"HTTP 401, credential rejected: authentication_error: This API key has expired. Create a new API key in OpenCode Console…"}}
+```
+
+That key is renewed only by creating a new one in the console — running
+`opencode auth login` again does not extend it.
+
+#### C. Status bar output
+
+`ashell` for the bar, percentages shown as *used*, and one icon per provider.
+
+```yaml
+default_provider: agy
+format: ashell
+
+display:
+  mode: used
+  chars:
+    remaining: "▮"
+    used: "▯"
+  format: "%s %s/%s"
+  time: "15:04"
+
+providers:
+  agy:
+    icon: "󰫣"
+  opencode-go:
+    icon: "󴃓"
+    auth: ""                      # empty -> $OPENCODE_API_KEY
+  openai:
+    enabled: false                # keep the block, do not offer the provider
+    icon: "󰚩"
+```
+
+With this file `agent-usage-check` prints the used percentages, for example:
+
+```json
+{"text":"󰫣   0%/ 99%","alt":"available"}
+```
+
+`--format text` prints the same line without the JSON wrapper, which is handy in a
+shell prompt. Note that `display.time` also drives the `Query time:` line in
+`--details`.
 
 ### Paths
 
@@ -292,13 +436,68 @@ Ashell consumes the same payload through its state field.
 ## Development
 
 ```bash
-nix develop          # Go 1.27 + gopls
-go test ./...
-nix build .#default
+nix develop                      # Go 1.27 + gopls
+go test ./... && go vet ./...
+
+nix build .#default              # package, and its checkPhase runs every Go test
+./result/bin/agent-usage-check --version
+
+nix flake check                  # evaluates outputs; see the note about --all-systems
+```
+
+Checking the home-manager module by hand, without switching — this builds the
+generated YAML and prints its store path:
+
+```bash
+nix build --impure --no-link --print-out-paths --expr '
+  let
+    flake = builtins.getFlake (toString ./.);
+    pkgs = flake.inputs.nixpkgs.legacyPackages.x86_64-linux;
+    lib = pkgs.lib;
+  in
+  (lib.evalModules {
+    specialArgs = { inherit pkgs; };
+    modules = [
+      flake.homeManagerModules.default
+      ({ lib, ... }: {
+        options.home.packages = lib.mkOption { type = lib.types.listOf lib.types.package; default = [ ]; };
+        options.xdg.configFile = lib.mkOption {
+          type = lib.types.attrsOf (lib.types.submodule { options.source = lib.mkOption { type = lib.types.path; }; });
+          default = { };
+        };
+        config.programs.agent-usage-check = {
+          enable = true;
+          settings.providers.agy = { };
+        };
+      })
+    ];
+  }).config.xdg.configFile."agent-usage-check/config.yaml".source'
+```
+
+Pipe that path into the binary to confirm the generated YAML is accepted before
+committing a settings change:
+
+```bash
+cfg=$(nix build --impure --no-link --print-out-paths --expr '…' 2>/dev/null)
+./result/bin/agent-usage-check --config "$cfg"
 ```
 
 > `default.nix` uses `src = ./.`, so a Nix build only sees files tracked by git.
-> Commit a new file before expecting `nix build` to compile it.
+> Commit a new file — or `jj`-track it — before expecting `nix build` to compile it.
+> This is the most common "undefined: …" surprise after adding a package.
+
+After changing **any** dependency, refresh the vendor hash:
+
+```bash
+nix build .#default 2>&1 | grep 'got:'
+```
+
+`nix flake check` passes, with two expected notes: it warns that the
+`homeManagerModule` alias is not a flake output it knows how to check, and it only
+checks the current system unless you pass `--all-systems`. The package itself is
+checked by `nix build`, whose `checkPhase` runs every Go test — that is also why
+adding a package without committing it fails: the flake source only contains
+tracked files.
 
 ## Breaking changes in the config-first release
 
