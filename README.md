@@ -1,53 +1,51 @@
 # agent-usage-check
 
-A token-optimized, highly customizable CLI and status bar integration tool written in Go for monitoring AI agent usage rate limits and reset tokens.
+A config-first CLI and status bar tool for monitoring AI agent rate limits.
 
-Supports **OpenAI (ChatGPT / Codex)** backend APIs, **Antigravity (`agy`)** CLI, and **OpenCode Go** (`https://opencode.ai/inference/go/v1/usage`) out-of-the-box, with an extensible modular provider architecture.
+It fetches usage from **OpenAI (ChatGPT / Codex)**, **Antigravity (`agy`)** and
+**OpenCode Go**, then prints either structured JSON, a `{"text","alt"}` pair for
+status bars, or a plain fixed-width line.
+
+Configuration is a YAML file. The command line only selects a config file, a
+provider, an output format and the detail report.
 
 ## Features
 
-- **Multi-Provider Support**: Supports OpenAI Codex API, Antigravity (`agy`), and OpenCode Go with a modular Provider interface.
-- **Status Bar Integration**: Emits JSON formatted for Linux desktop status bars (Ashell, Waybar, etc.).
-- **Desktop Notifications**: `--details` mode generates detailed ASCII progress bar reports for `notify-send`.
-- **Instant Response & Smart Caching**: Automatically updates `~/.config/agent-usage-check/cache.json` on fetch and falls back to cached state when offline.
-- **YAML Configuration**: Supports `~/.config/agent-usage-check/config.yaml`.
-- **First-Class Nix & Home-Manager Support**: Built with Nix Flakes and exports ready-to-use Home-Manager modules.
+- **Three providers** behind one interface: HTTP JSON and a shelled-out CLI.
+- **Config-first**: 14 YAML keys, 5 flags, 4 environment variables.
+- **No hidden guessing**: credentials come from an explicit `file://` or
+  `text://` reference, or from one documented environment variable per provider.
+- **Strict validation**: unknown YAML keys, relative paths, `..` segments,
+  non-HTTPS endpoints and bad template verbs all fail at startup with a message
+  naming the key.
+- **Honest failures**: `stdout` always carries valid output; the reason goes to
+  `stderr`; the exit code is non-zero.
+- **First-class Nix**: flake package, overlay and a home-manager module.
 
-## Architecture
+## Install
 
-```
-cmd/
-  main.go         <- CLI flags, provider wiring, watch loop
-internal/
-  cache/          <- local cache with offline fallback
-  config/         <- YAML config + defaults
-  formatter/      <- status-bar JSON, plain text, --details report
-  provider/
-    provider.go   <- interface & core models
-    openai/       <- OpenAI / Codex implementation
-    agy/          <- Antigravity (agy) implementation
-    opencodego/   <- OpenCode Go implementation
+### Nix flake
+
+```bash
+nix run github:ChiaYuChang/agent-usage-check -- --provider agy
+nix profile install github:ChiaYuChang/agent-usage-check
 ```
 
-## Providers & Authentication
-
-| Provider | Flag | Key source |
-| -------- | ---- | ---------- |
-| `openai` (default) | `--provider openai` | `~/.codex/auth.json` (`--auth-path` overrides) |
-| `agy` | `--provider agy` | none — shells out to the `agy` binary (`--agy-path`, `--agy-group`) |
-| `opencode-go` | `--provider opencode-go` | `--opencode-api-key` → `OPENCODE_API_KEY` → opencode `auth.json` (`opencode-go`, then `opencode` entry; `--opencode-auth-path` overrides, `$OPENCODE_AUTH_JSON` respected) |
-
-## Installation & Configuration
-
-### Home-Manager (Nix Flake)
-
-Add `agent-usage-check` to your `flake.nix`:
+As an overlay, so `pkgs.agent-usage-check` resolves:
 
 ```nix
 {
-  inputs = {
-    agent-usage-check.url = "github:ChiaYuChang/agent-usage-check"; # Or path:~/Projects/agent-usage-check
-  };
+  inputs.agent-usage-check.url = "github:ChiaYuChang/agent-usage-check";
+  # ...
+  nixpkgs.overlays = [ agent-usage-check.overlays.default ];
+}
+```
+
+### Home-manager
+
+```nix
+{
+  inputs.agent-usage-check.url = "github:ChiaYuChang/agent-usage-check";
 
   outputs = { home-manager, agent-usage-check, ... }: {
     homeConfigurations."user" = home-manager.lib.homeManagerConfiguration {
@@ -57,13 +55,13 @@ Add `agent-usage-check` to your `flake.nix`:
           programs.agent-usage-check = {
             enable = true;
             settings = {
-              provider = "opencode-go"; # "openai", "agy" or "opencode-go"
-              display = "remaining";
-              interval = "15m";
-              remaining_char = "■";
-              used_char = "□";
-              icon = "󰫣"; # or per-provider map: { openai = "󰚩"; agy = "󰫣"; opencode-go = "󴃓"; }
-              text = false; # set true to emit plain fixed-width text instead of JSON
+              default_provider = "opencode-go";
+              format = "json";
+              display.mode = "remaining";
+              providers = {
+                opencode-go.auth = "file:///run/secrets/opencode-go";
+                agy.exec = "agy";
+              };
             };
           };
         }
@@ -73,81 +71,250 @@ Add `agent-usage-check` to your `flake.nix`:
 }
 ```
 
-### Manual Configuration (`~/.config/agent-usage-check/config.yaml`)
+`settings` is written verbatim to
+`$XDG_CONFIG_HOME/agent-usage-check/config.yaml`. It is deliberately untyped: the
+binary validates the schema with `KnownFields`, so a typo fails at startup with a
+line number, and the schema only lives in one place.
 
-```yaml
-provider: agy # openai, agy or opencode-go
-display: remaining # remaining or used
-interval: 15m
-remaining_char: "■"
-used_char: "□"
-icon: "󰫣" # or per-provider map: { openai: "󰚩", agy: "󰫣", opencode-go: "󴃓" }
-json: false # set true to output structured JSON
-text: false # set true to output plain fixed-width text instead of JSON
-text_format: "" # custom text layout, verbs: (icon, 5hr-value, 1w-value); default "%2s  5hr: %s 1w: %s"
-watch: false # set true to continuously stream status updates
-cache_path: "~/.config/agent-usage-check/cache.json"
-auth_path: "~/.codex/auth.json" # for openai provider
-agy_path: "agy" # for agy provider
-agy_group: "" # optional filter: "Gemini", "Claude", etc.
-opencode_api_key: "" # for opencode-go provider (falls back to OPENCODE_API_KEY, then opencode auth.json)
-opencode_auth_path: "" # optional override for opencode auth.json (opencode-go)
-opencode_endpoint: "https://opencode.ai/inference/go/v1/usage" # usage endpoint (opencode-go)
-```
+The generated file is in the Nix store and therefore world-readable. A credential
+written into `settings` is exposed to every local user — prefer
+`auth = "file:///run/secrets/..."` or the provider's environment variable.
 
-## CLI Usage
+The module does **not** install a timer. Without a cache, running the tool on a
+schedule has no effect; the status bar's own interval is the schedule.
+
+### From source
 
 ```bash
-# Print status bar JSON once and exit (default behavior)
-agent-usage-check
-
-# Check Antigravity (agy) usage
-agent-usage-check --provider agy
-
-# Check OpenCode Go usage (key via --opencode-api-key, OPENCODE_API_KEY, or `opencode auth login`)
-agent-usage-check --provider opencode-go
-agent-usage-check --provider opencode-go --details
-
-# Print detailed usage report with progress bars
-agent-usage-check --details
-agent-usage-check --provider agy --details
-
-# Continuously watch and stream status updates (for status bars / daemons)
-agent-usage-check --watch --provider agy
-
-# Print structured agent JSON output
-agent-usage-check --provider agy --json
-# Output: {"name":"agy","icon":"󰫣","usage":{"1w":64,"5h":10},"alt":"available","groups":[{"1w":64,"5h":10,"name":"Gemini Models"},{"1w":66,"5h":100,"name":"Claude and GPT models"}]}
-
-# OpenCode Go JSON includes the monthly window
-agent-usage-check --provider opencode-go --json
-# Output: {"name":"opencode-go","icon":"","usage":{"1w":97,"5h":93,"monthly":99},"alt":"available","groups":[...]}
-
-# Write status JSON atomically to a file
-agent-usage-check --provider agy --output ~/.cache/agent-usage-check/status.json --watch
-
-# Print version and exit
-agent-usage-check --version
-
-# Print plain fixed-width text instead of JSON (for status bars / scripts)
-agent-usage-check --provider opencode-go --text
-# Output: "    5hr:  93% 1w:  87%" (icon takes %2s, each value 4 cells; N/A renders as "N/A ")
-
-# Customize the text layout (verbs: icon, 5hr-value, 1w-value)
-agent-usage-check --provider opencode-go --text --icon "󴃓"
-agent-usage-check --provider opencode-go --text --text-format "%s|%s|%s"
+go build ./cmd
+./cmd --provider agy
 ```
+
+`go.mod` requires Go 1.27.
+
+## Configuration
+
+Default location: `$XDG_CONFIG_HOME/agent-usage-check/config.yaml`, falling back
+to `~/.config/agent-usage-check/config.yaml`. `--config` overrides it.
+
+Every key is optional. Unknown keys are rejected.
+
+```yaml
+default_provider: opencode-go     # empty = the only enabled provider
+
+format: json                      # json | ashell | text
+
+display:
+  mode: remaining                 # remaining | used
+  chars:
+    remaining: "■"
+    used: "□"
+  format: "%2s  5hr: %s 1w: %s"   # verbs: (icon, 5hr, 1w)
+  time: "2006-01-02 15:04"        # Go layout, local time zone
+
+providers:
+  openai:
+    enabled: true                 # absent = enabled when the block exists
+    icon: ""
+    auth: file:///home/USER/.codex/auth.json
+
+  agy:
+    enabled: false
+    icon: ""
+    exec: agy                     # contains "/" -> must be absolute, else PATH
+    group: ""
+
+  opencode-go:
+    enabled: true
+    icon: ""
+    auth: ""                      # empty -> $OPENCODE_API_KEY
+    endpoint: https://opencode.ai/inference/go/v1/usage
+```
+
+| Key | Type | Default |
+| --- | --- | --- |
+| `default_provider` | string | derived from the enabled providers |
+| `format` | enum | `json` |
+| `display.mode` | enum | `remaining` |
+| `display.chars.remaining` / `.used` | string | `■` / `□` |
+| `display.format` | string | `%2s  5hr: %s 1w: %s` |
+| `display.time` | string | `2006-01-02 15:04` |
+| `providers.*.enabled` | bool | `true` when the block exists |
+| `providers.*.icon` | string | `""` |
+| `providers.*.auth` | ref | `""` |
+| `providers.agy.exec` | string | `agy` |
+| `providers.agy.group` | string | `""` |
+| `providers.opencode-go.endpoint` | URL | the public OpenCode Go endpoint |
+
+### Paths
+
+Every path in the file must be **absolute**. `~` is not expanded and `.` or `..`
+segments are rejected; the check runs on the raw string, before any path
+cleaning could hide a traversal.
+
+### Endpoints
+
+`providers.opencode-go.endpoint` must use `https`. Plain `http` is accepted only
+for loopback hosts (`localhost`, `127.0.0.1`, `::1`), and a URL must not embed
+credentials.
+
+## Credentials
+
+A provider resolves its credential in this order:
+
+1. `providers.<name>.auth` — an explicit reference:
+   - `file://<absolute path>` — read a bounded regular file (64 KiB cap).
+     Symlinks are followed; FIFOs, directories and devices are refused.
+   - `text://<token>` — use the payload verbatim. Convenient, but the token is
+     then stored in the config file; prefer `file://` or the environment.
+2. The provider's conventional environment variable.
+3. An error listing both, together with what kind of credential is expected.
+
+| Provider | Environment variable | Credential |
+| --- | --- | --- |
+| `opencode-go` | `OPENCODE_API_KEY` | OpenCode Zen / Go API key |
+| `openai` | `OPENAI_ACCESS_TOKEN` | ChatGPT/Codex OAuth access token (`tokens.access_token`), **not** an `sk-` API key |
+| `agy` | *(none)* | The binary carries its own session |
+
+Both JSON credential documents and bare tokens are accepted: an
+`opencode auth.json` or Codex `auth.json` is parsed, and anything that is not
+JSON is used as a token.
+
+Environment variable names are compile-time constants and cannot be configured.
+`env://` is intentionally not a supported scheme.
+
+## Output
+
+### `format: json` (default)
+
+`display.mode` decides which single array appears. The other key is absent, and
+both are absent when the fetch fails — `status.code` tells you which case it is.
+
+```jsonc
+// display.mode: remaining
+{"provider":"opencode-go","icon":"󴃓","remaining":[{"5h":97,"1w":99,"monthly":100}],"status":{"code":"OK"}}
+
+// display.mode: used
+{"provider":"opencode-go","icon":"󴃓","usage":[{"5h":3,"1w":1,"monthly":0}],"status":{"code":"OK"}}
+
+// agy reports several groups, so each element carries a "group" label
+{"provider":"agy","icon":"󰫣","remaining":[{"group":"Gemini Models","5h":100,"1w":1},{"group":"Claude and GPT models","5h":100,"1w":50}],"status":{"code":"OK"}}
+
+// failure: no arrays, reason carried in status
+{"provider":"opencode-go","icon":"󴃓","status":{"code":"RATE_LIMITED","details":"HTTP 429, retry after 42s"}}
+```
+
+`status.code` is one of `OK`, `UNAUTHORIZED`, `FORBIDDEN`, `RATE_LIMITED`,
+`NOT_FOUND`, `UPSTREAM_ERROR`, `NETWORK_ERROR`, `EXEC_FAILED`, `PARSE_FAILED`,
+`CONFIG_ERROR`, `INTERNAL`. `status.details` is omitted when empty and otherwise
+carries the HTTP status plus, when the upstream explains itself, a bounded hint
+(for example `api_key_expired: This API key has expired...`).
+
+A quota that is fully used is a successful fetch: the window reports `0` and the
+status stays `OK`.
+
+### `format: ashell`
+
+```json
+{"text":"    5hr: 100% 1w:   1%","alt":"available"}
+```
+
+`alt` is `available`, `exhausted` or `error` — ready for a status bar's CSS class.
+
+### `format: text`
+
+```
+    5hr: 100% 1w:   1%
+```
+
+Fixed width: the icon takes 2 cells, each value 4. Missing windows render as
+`N/A `. `display.format` replaces the layout; it must contain exactly three `%s`
+verbs for (icon, 5hr, 1w), which is checked at startup.
+
+### `--details`
+
+A multi-line report with progress bars, reset countdowns and, for `openai`,
+reload-token expiry.
+
+## CLI
+
+| Flag | Overrides |
+| --- | --- |
+| `--config <absolute path>` | the configuration file location |
+| `--provider <name>` | `default_provider` |
+| `--format <json\|ashell\|text>` | `format` |
+| `--details` | print the detailed report instead |
+| `--version` | print the version and exit |
+
+## Contract
+
+| Guarantee | Detail |
+| --- | --- |
+| One run, one upstream call | There is no cache, so each invocation performs one fetch. A status bar calling this every 5 seconds will perform 17 280 fetches a day: set the bar's interval to 60 s or more, ideally 900 s. |
+| `stdout` is always valid | Even a failed fetch produces parseable output in the selected format. |
+| `stderr` carries the reason | Written once. |
+| Exit code | `0` on success, `1` on a fetch or configuration failure, `2` on a usage error. |
+
+## Environment variables
+
+| Variable | Purpose |
+| --- | --- |
+| `OPENCODE_API_KEY` | `opencode-go` credential |
+| `OPENAI_ACCESS_TOKEN` | `openai` credential |
+| `XDG_CONFIG_HOME` | configuration base (falls back to `$HOME/.config`) |
+| `HOME` | fallback for the above |
+
+All times are rendered in the local time zone.
+
+## Status bar examples
+
+Waybar polls the command, so no `--watch` flag is needed:
+
+```jsonc
+"custom/usage": {
+  "exec": "agent-usage-check",
+  "interval": 900,          // >= 60, 900 recommended
+  "return-type": "json",
+  "format": "{}",
+  "tooltip": false
+}
+```
+
+For Ashell use `format = "ashell"` (the default is `json`).
+
+## Development
+
+```bash
+nix develop          # Go 1.27 + gopls
+go test ./...
+nix build .#default
+```
+
+> `default.nix` uses `src = ./.`, so a Nix build only sees files tracked by git.
+> Commit a new file before expecting `nix build` to compile it.
+
+## Breaking changes in the config-first release
+
+The schema changed without a migration path:
+
+- the config file is now the only place for provider, display and output
+  settings; 17 flags were removed;
+- `display: remaining` became `display.mode: remaining`, and the duplicated
+  `snake_case`/`kebab-case` keys are gone;
+- `auth_path`, `opencode_auth_path`, `opencode_api_key`, `cache_path` and
+  `watch` no longer exist — use `auth`, `format`, the environment or nothing;
+- the on-disk cache was removed, so the previous `cache.json` can be deleted;
+- `--watch`, `--once` and `--output` were removed: use the bar's interval or pipe
+  the output;
+- JSON output gained `provider`, `usage`/`remaining` and `status`, and lost
+  `name`, `alt` and `groups`;
+- failures now exit non-zero and print the reason to `stderr`.
 
 ## Acknowledgements
 
 Inspired by [doggy8088/codex-reset-checker](https://github.com/doggy8088/codex-reset-checker).
 
 This repository is developed in collaboration with AI.
-
-## References
-
-- [doggy8088/codex-reset-checker](https://github.com/doggy8088/codex-reset-checker) — original Codex rate-limit reset checker that inspired this project
-- [OpenCode Zen docs](https://opencode.ai/docs/zen) — OpenCode Zen / Go model gateway overview
 
 ## License
 

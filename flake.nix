@@ -1,5 +1,5 @@
 {
-  description = "A customizable CLI and status bar tool for checking AI agent rate limits & usage";
+  description = "A config-first CLI and status bar tool for checking AI agent rate limits";
 
   inputs = {
     nixpkgs.url = "github:NixOS/nixpkgs/nixos-unstable";
@@ -34,9 +34,18 @@
       }
     )
     // {
+      # Consume the package through nixpkgs so `pkgs.agent-usage-check` works.
+      overlays.default = final: _prev: {
+        agent-usage-check = self.packages.${final.stdenv.hostPlatform.system}.default;
+      };
+
+      # The package is built by this flake's pinned nixpkgs, so the module works
+      # with any home-manager nixpkgs, including ones older than Go 1.27.
       homeManagerModules = rec {
         default = agent-usage-check;
-        agent-usage-check = import ./module.nix;
+        agent-usage-check = import ./module.nix {
+          packageFn = pkgs: self.packages.${pkgs.stdenv.hostPlatform.system}.default;
+        };
       };
 
       homeManagerModule = self.homeManagerModules.default;
