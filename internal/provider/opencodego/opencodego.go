@@ -3,16 +3,15 @@ package opencodego
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"math"
 	"net/http"
-	"os"
-	"path/filepath"
-	"runtime"
 	"strings"
 	"time"
 
 	"agent-usage-check/internal/provider"
+	"agent-usage-check/internal/secret"
 )
 
 const (
@@ -43,122 +42,73 @@ type usageResponse struct {
 	} `json:"usage"`
 }
 
+// Provider reads the OpenCode Go usage endpoint.
 type Provider struct {
-	// APIKey explicitly overrides env/auth-file resolution when non-empty.
-	APIKey string
-	// AuthPath overrides the auto-detected opencode auth.json location.
-	AuthPath   string
-	Endpoint   string
-	HTTPClient *http.Client
+	token      secret.Secret
+	endpoint   string
+	httpClient *http.Client
 }
 
-func New(apiKey, authPath, endpoint string, httpClient *http.Client) *Provider {
-	if endpoint == "" {
-		endpoint = DefaultEndpoint
+// Options configures a provider. The caller resolves the credential first.
+type Options struct {
+	Endpoint string
+	Token    secret.Secret
+	HTTP     *http.Client
+}
+
+// New validates its inputs so a half-built provider fails here rather than on
+// the first fetch.
+func New(opts Options) (*Provider, error) {
+	if opts.Endpoint == "" {
+		opts.Endpoint = DefaultEndpoint
 	}
-	if httpClient == nil {
-		httpClient = &http.Client{Timeout: 15 * time.Second}
+	if !strings.HasPrefix(opts.Endpoint, "https://") && !strings.HasPrefix(opts.Endpoint, "http://") {
+		return nil, fmt.Errorf("opencode-go: endpoint must be an http(s) URL, got %q", opts.Endpoint)
+	}
+	if opts.Token.IsEmpty() {
+		return nil, errors.New("opencode-go: token is required")
+	}
+	client := opts.HTTP
+	if client == nil {
+		client = &http.Client{Timeout: 15 * time.Second}
 	}
 	return &Provider{
-		APIKey:     strings.TrimSpace(apiKey),
-		AuthPath:   authPath,
-		Endpoint:   endpoint,
-		HTTPClient: httpClient,
-	}
+		token:      opts.Token,
+		endpoint:   opts.Endpoint,
+		httpClient: client,
+	}, nil
 }
 
-func (p *Provider) Name() string {
-	return "opencode-go"
-}
+// Name implements provider.Provider.
+func (p *Provider) Name() string { return "opencode-go" }
 
-// AuthFilePath returns the opencode auth.json location written by
-// `opencode auth login`, honouring an explicit override first and
-// $OPENCODE_AUTH_JSON second.
-func AuthFilePath(override string) string {
-	if strings.TrimSpace(override) != "" {
-		return expandPath(strings.TrimSpace(override))
-	}
-	if v := strings.TrimSpace(os.Getenv("OPENCODE_AUTH_JSON")); v != "" {
-		return v
-	}
-	home, _ := os.UserHomeDir()
-	switch runtime.GOOS {
-	case "windows":
-		base := os.Getenv("LOCALAPPDATA")
-		if base == "" && home != "" {
-			base = filepath.Join(home, "AppData", "Local")
-		}
-		return filepath.Join(base, "opencode", "auth.json")
-	case "darwin":
-		return filepath.Join(home, "Library", "Application Support", "opencode", "auth.json")
-	default:
-		base := strings.TrimSpace(os.Getenv("XDG_DATA_HOME"))
-		if base == "" {
-			base = filepath.Join(home, ".local", "share")
-		}
-		return filepath.Join(base, "opencode", "auth.json")
-	}
-}
-
-func expandPath(path string) string {
-	if strings.HasPrefix(path, "~/") || path == "~" {
-		if home, err := os.UserHomeDir(); err == nil {
-			if path == "~" {
-				return home
-			}
-			return filepath.Join(home, path[2:])
-		}
-	}
-	return path
-}
-
-// resolveAPIKey mirrors opencode's own resolution order:
-// explicit option -> OPENCODE_API_KEY env -> auth.json
-// (opencode-go entry, then legacy opencode entry).
-func (p *Provider) resolveAPIKey() (string, error) {
-	if p.APIKey != "" {
-		return p.APIKey, nil
-	}
-	if v := strings.TrimSpace(os.Getenv("OPENCODE_API_KEY")); v != "" {
-		return v, nil
-	}
-	if v := strings.TrimSpace(os.Getenv("ZEN_API_KEY")); v != "" {
-		return v, nil
-	}
-	if key, err := readAuthFileKey(AuthFilePath(p.AuthPath)); err == nil && key != "" {
-		return key, nil
-	}
-	return "", fmt.Errorf("no OpenCode API key found (set --opencode-api-key, OPENCODE_API_KEY, or run `opencode auth login`)")
-}
-
-func readAuthFileKey(path string) (string, error) {
-	contents, err := os.ReadFile(path)
-	if err != nil {
+// ParseToken extracts the API key from an opencode auth.json document, checking
+// the opencode-go entry before the legacy opencode one. The credential may also
+// be a bare key, which provider.TokenOrJSON handles.
+func ParseToken(raw []byte) (string, error) {
+	var entries map[string]any
+	if err := json.Unmarshal(raw, &entries); err != nil {
 		return "", err
 	}
-	var raw map[string]any
-	if err := json.Unmarshal(contents, &raw); err != nil {
-		return "", err
-	}
-	for _, entryName := range []string{"opencode-go", "opencode"} {
-		entry, ok := raw[entryName]
+	for _, name := range []string{"opencode-go", "opencode"} {
+		entry, ok := entries[name]
 		if !ok {
 			continue
 		}
-		if s, ok := entry.(string); ok && strings.TrimSpace(s) != "" {
-			return strings.TrimSpace(s), nil
+		if value, ok := entry.(string); ok && strings.TrimSpace(value) != "" {
+			return strings.TrimSpace(value), nil
 		}
-		obj, ok := entry.(map[string]any)
+		object, ok := entry.(map[string]any)
 		if !ok {
 			continue
 		}
 		for _, field := range []string{"key", "apiKey", "api_key", "token", "access_token"} {
-			if v, ok := obj[field].(string); ok && strings.TrimSpace(v) != "" {
-				return strings.TrimSpace(v), nil
+			if value, ok := object[field].(string); ok && strings.TrimSpace(value) != "" {
+				return strings.TrimSpace(value), nil
 			}
 		}
 	}
-	return "", fmt.Errorf("no opencode-go/opencode key in %s", path)
+	return "", errors.New("no opencode-go/opencode key in the credential document")
 }
 
 func clampPercent(v float64) int {
@@ -205,16 +155,12 @@ func convertWindow(w *usageWindow, now time.Time) *provider.Window {
 }
 
 func (p *Provider) FetchUsage(ctx context.Context) (*provider.UsageStatus, error) {
-	key, err := p.resolveAPIKey()
-	if err != nil {
-		return nil, err
-	}
-
-	endpoint := p.Endpoint
+	key := p.token.Raw()
+	endpoint := p.endpoint
 	if endpoint == "" {
 		endpoint = DefaultEndpoint
 	}
-	client := p.HTTPClient
+	client := p.httpClient
 	if client == nil {
 		client = &http.Client{Timeout: 15 * time.Second}
 	}
@@ -233,14 +179,8 @@ func (p *Provider) FetchUsage(ctx context.Context) (*provider.UsageStatus, error
 	}
 	defer func() { _ = resp.Body.Close() }()
 
-	if resp.StatusCode == http.StatusUnauthorized {
-		return nil, fmt.Errorf("OpenCode Go API key was rejected (HTTP 401)")
-	}
-	if resp.StatusCode == http.StatusForbidden {
-		return nil, fmt.Errorf("no OpenCode Go subscription on this key (HTTP 403)")
-	}
 	if resp.StatusCode < http.StatusOK || resp.StatusCode >= http.StatusMultipleChoices {
-		return nil, fmt.Errorf("unexpected HTTP status %d", resp.StatusCode)
+		return nil, provider.StatusError(resp)
 	}
 
 	var usage usageResponse
@@ -280,7 +220,6 @@ func (p *Provider) FetchUsage(ctx context.Context) (*provider.UsageStatus, error
 
 	return &provider.UsageStatus{
 		Provider:  p.Name(),
-		UpdatedAt: now,
 		Groups:    []provider.Group{group},
 		Primary:   rolling,
 		Secondary: weekly,

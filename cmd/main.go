@@ -1,10 +1,14 @@
+// Command agent-usage-check reports AI agent rate limits for status bars and
+// scripts. Configuration is the primary interface; the flags only select a
+// config file, a provider, an output format and the detail report.
 package main
 
 import (
-	"cmp"
 	"context"
+	"errors"
 	"flag"
 	"fmt"
+	"io/fs"
 	"net/http"
 	"os"
 	"os/signal"
@@ -12,240 +16,216 @@ import (
 	"syscall"
 	"time"
 
-	"agent-usage-check/internal/cache"
 	"agent-usage-check/internal/config"
 	"agent-usage-check/internal/formatter"
+	"agent-usage-check/internal/pathx"
 	"agent-usage-check/internal/provider"
-	"agent-usage-check/internal/provider/agy"
-	"agent-usage-check/internal/provider/openai"
-	"agent-usage-check/internal/provider/opencodego"
+	"agent-usage-check/internal/resolver"
+	"agent-usage-check/internal/resolver/file"
+	"agent-usage-check/internal/resolver/text"
+	"agent-usage-check/internal/secret"
+	"agent-usage-check/internal/xdg"
 )
 
-// version is overridden at build time via:
-// go build -ldflags "-X main.version=1.0.0" ./cmd
+// version is overridden at build time via -ldflags "-X main.version=1.0.0".
 var version = "dev"
 
-func getProvider(cfg config.Config, httpClient *http.Client) provider.Provider {
-	switch strings.ToLower(cfg.Provider) {
-	case "agy", "antigravity":
-		return agy.New(cfg.AgyPath, cfg.AgyGroup)
-	case "opencode-go", "opencode", "go":
-		return opencodego.New(cfg.OpencodeAPIKey, cfg.OpencodeAuthPath, cfg.OpencodeEndpoint, httpClient)
-	default:
-		return openai.New(cfg.AuthPath, httpClient)
-	}
+// errUsage marks a usage problem that parseFlags has already printed.
+var errUsage = errors.New("usage error")
+
+// options holds the flags that survived the move to a config-first design.
+type options struct {
+	configPath string
+	provider   string
+	format     string
+	details    bool
+	version    bool
 }
 
-func fetchAndSave(ctx context.Context, p provider.Provider, cachePath string) (*provider.UsageStatus, error) {
-	st, err := p.FetchUsage(ctx)
-	if err != nil {
-		return nil, err
-	}
-	_ = cache.Save(cachePath, st)
-	return st, nil
-}
+func parseFlags(args []string) (options, error) {
+	var opts options
+	fs := flag.NewFlagSet("agent-usage-check", flag.ContinueOnError)
+	fs.SetOutput(os.Stderr)
 
-func loadCachedStatus(cachePath, expectedProvider string) (*provider.UsageStatus, error) {
-	st, _, err := cache.Load(cachePath)
-	if err != nil {
-		return nil, err
+	// Every default is the zero value on purpose: a non-empty value means the
+	// user passed the flag, which is how the config file gets overridden.
+	fs.StringVar(&opts.configPath, "config", "", "path to the configuration file (absolute)")
+	fs.StringVar(&opts.provider, "provider", "", "provider to use: openai, agy or opencode-go")
+	fs.StringVar(&opts.format, "format", "", "output format: json, ashell or text")
+	fs.BoolVar(&opts.details, "details", false, "print the detailed usage report")
+	fs.BoolVar(&opts.version, "version", false, "print the version and exit")
+
+	if err := fs.Parse(args); err != nil {
+		return options{}, err
 	}
-	// Older cache files predate provider tagging and only contained OpenAI data.
-	cachedProvider := cmp.Or(st.Provider, "openai")
-	st.Provider = cachedProvider
-	if cachedProvider != expectedProvider {
-		return nil, fmt.Errorf("cache contains %s usage, selected provider is %s", cachedProvider, expectedProvider)
+	if fs.NArg() > 0 {
+		fmt.Fprintf(fs.Output(), "agent-usage-check: unexpected argument %q\n", fs.Arg(0))
+		return options{}, errUsage
 	}
-	return st, nil
+	return opts, nil
 }
 
 func main() {
-	configPathFlag := flag.String("config", "", "path to YAML configuration file")
-	providerFlag := flag.String("provider", "", "provider to use: openai, agy or opencode-go")
-	details := flag.Bool("details", false, "print the detailed usage report")
-	once := flag.Bool("once", false, "print one bar update and exit")
-	modeFlag := flag.String("display", "", "bar value: remaining or used")
-	refreshIntervalFlag := flag.Duration("interval", 0, "how often to refresh the bar")
-	remainingCharFlag := flag.String("remaining-char", "", "progress-bar character for remaining usage")
-	usedCharFlag := flag.String("used-char", "", "progress-bar character for used usage")
-	iconFlag := flag.String("icon", "", "icon displayed before the bar summary")
-	cachePathFlag := flag.String("cache-path", "", "path to cache file")
-	authPathFlag := flag.String("auth-path", "", "path to auth file (openai)")
-	agyPathFlag := flag.String("agy-path", "", "path to agy executable (agy)")
-	agyGroupFlag := flag.String("agy-group", "", "filter target model group (agy)")
-	opencodeAPIKeyFlag := flag.String("opencode-api-key", "", "API key for OpenCode Go (opencode-go)")
-	opencodeAuthPathFlag := flag.String("opencode-auth-path", "", "path to opencode auth.json (opencode-go)")
-	opencodeEndpointFlag := flag.String("opencode-endpoint", "", "usage endpoint URL (opencode-go)")
-	jsonFlag := flag.Bool("json", false, "output status in structured JSON format")
-	textFlag := flag.Bool("text", false, "output plain status text instead of JSON")
-	textFormatFlag := flag.String("text-format", "", "Go format string for --text and status text: (icon, 5hr, 1w)")
-	outputPathFlag := flag.String("output", "", "write status JSON to a file")
-	watchFlag := flag.Bool("watch", false, "continuously watch and refresh status at configured interval")
-	versionFlag := flag.Bool("version", false, "print version and exit")
-	flag.Parse()
-
-	if *versionFlag {
+	opts, err := parseFlags(os.Args[1:])
+	if err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			return
+		}
+		// Both flag diagnostics and usage errors are already on stderr.
+		os.Exit(2)
+	}
+	if opts.version {
 		fmt.Println("agent-usage-check", version)
-		return
-	}
-
-	visitedFlags := make(map[string]bool)
-	flag.Visit(func(f *flag.Flag) {
-		visitedFlags[f.Name] = true
-	})
-
-	cfg := config.DefaultConfig()
-
-	// Determine config file path
-	configFileToRead := config.DefaultConfigFile
-	if visitedFlags["config"] {
-		configFileToRead = *configPathFlag
-	}
-
-	// Attempt reading YAML config
-	if err := config.LoadYAML(configFileToRead, &cfg); err != nil && visitedFlags["config"] {
-		fmt.Fprintf(os.Stderr, "Unable to read config file at %s: %v\n", configFileToRead, err)
-		return
-	}
-
-	// Override with CLI flags if explicitly set
-	if visitedFlags["provider"] {
-		cfg.Provider = *providerFlag
-	}
-	if visitedFlags["display"] {
-		cfg.Display = *modeFlag
-	}
-	if visitedFlags["interval"] {
-		cfg.Interval = *refreshIntervalFlag
-	}
-	if visitedFlags["remaining-char"] {
-		cfg.RemainingChar = *remainingCharFlag
-	}
-	if visitedFlags["used-char"] {
-		cfg.UsedChar = *usedCharFlag
-	}
-	if visitedFlags["icon"] {
-		cfg.Icon = *iconFlag
-		cfg.Icons = nil
-	}
-	if visitedFlags["cache-path"] {
-		cfg.CachePath = *cachePathFlag
-	}
-	if visitedFlags["auth-path"] {
-		cfg.AuthPath = *authPathFlag
-	}
-	if visitedFlags["agy-path"] {
-		cfg.AgyPath = *agyPathFlag
-	}
-	if visitedFlags["agy-group"] {
-		cfg.AgyGroup = *agyGroupFlag
-	}
-	if visitedFlags["opencode-api-key"] {
-		cfg.OpencodeAPIKey = *opencodeAPIKeyFlag
-	}
-	if visitedFlags["opencode-auth-path"] {
-		cfg.OpencodeAuthPath = *opencodeAuthPathFlag
-	}
-	if visitedFlags["opencode-endpoint"] {
-		cfg.OpencodeEndpoint = *opencodeEndpointFlag
-	}
-	if visitedFlags["json"] {
-		cfg.JSON = *jsonFlag
-	}
-	if visitedFlags["text"] {
-		cfg.Text = *textFlag
-	}
-	if visitedFlags["text-format"] {
-		cfg.TextFormat = *textFormatFlag
-	}
-	if visitedFlags["watch"] {
-		cfg.Watch = *watchFlag
-	}
-	if visitedFlags["once"] && *once {
-		cfg.Watch = false
-	}
-
-	// Validate options
-	if cfg.Display != "remaining" && cfg.Display != "used" {
-		fmt.Fprintln(os.Stderr, "--display / config display must be remaining or used")
-		return
-	}
-	if cfg.Interval <= 0 {
-		fmt.Fprintln(os.Stderr, "--interval / config interval must be greater than zero")
-		return
-	}
-	if cfg.RemainingChar == "" || cfg.UsedChar == "" {
-		fmt.Fprintln(os.Stderr, "progress-bar characters cannot be empty")
 		return
 	}
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	httpClient := &http.Client{Timeout: 15 * time.Second}
-	prov := getProvider(cfg, httpClient)
 
-	options := formatter.DisplayOptions{
-		Mode:          cfg.Display,
-		RemainingChar: cfg.RemainingChar,
-		UsedChar:      cfg.UsedChar,
-		Icon:          cfg.GetIcon(prov.Name()),
-		JSON:          cfg.JSON,
-		Text:          cfg.Text,
-		TextFormat:    cfg.TextFormat,
+	if err := run(ctx, opts); err != nil {
+		// Fetch failures have already been reported on stderr by the emitter.
+		if !errors.Is(err, formatter.ErrReported) {
+			fmt.Fprintln(os.Stderr, "agent-usage-check:", err)
+		}
+		os.Exit(1)
+	}
+}
+
+func run(ctx context.Context, opts options) error {
+	path, err := resolveConfigPath(opts.configPath)
+	if err != nil {
+		return err
 	}
 
-	if *details {
-		current, err := fetchAndSave(ctx, prov, cfg.CachePath)
+	creds, err := newCredentialSet()
+	if err != nil {
+		return err
+	}
+
+	cfg := config.Default()
+	if err := loadConfig(path, &cfg, opts.configPath != ""); err != nil {
+		return err
+	}
+	cfg.ApplyFlags(opts.provider, opts.format)
+
+	client := &http.Client{Timeout: 15 * time.Second}
+	if err := cfg.Validate(specNames(client), creds); err != nil {
+		return err
+	}
+
+	spec, ok := lookupSpec(client, cfg.DefaultProvider)
+	if !ok {
+		return fmt.Errorf("unknown provider %q", cfg.DefaultProvider)
+	}
+
+	credential, err := resolveCredential(ctx, &cfg, spec, creds)
+	if err != nil {
+		return err
+	}
+
+	impl, err := build(client, spec, &cfg, credential)
+	if err != nil {
+		return err
+	}
+
+	usage, fetchErr := impl.FetchUsage(ctx)
+	status := provider.StatusFrom(fetchErr)
+
+	display := formatter.DisplayOptions{
+		Format:        formatter.Format(cfg.Format),
+		Mode:          cfg.Display.Mode,
+		Icon:          cfg.IconFor(spec.Name),
+		RemainingChar: cfg.Display.Chars.Remaining,
+		UsedChar:      cfg.Display.Chars.Used,
+		TextFormat:    cfg.Display.Format,
+		TimeLayout:    cfg.Display.Time,
+	}
+
+	if opts.details {
+		if !status.IsOK() {
+			fmt.Fprintf(os.Stderr, "agent-usage-check: %s\n", status.Error())
+			return formatter.ErrReported
+		}
+		fmt.Print(formatter.Report(usage, time.Now(), display))
+		return nil
+	}
+
+	return formatter.Emit(os.Stdout, os.Stderr, spec.Name, usage, status, display)
+}
+
+// resolveConfigPath picks the configuration file: an explicit absolute --config
+// wins, otherwise the XDG location is used.
+func resolveConfigPath(flagValue string) (string, error) {
+	if flagValue != "" {
+		if err := pathx.ValidateAbs(flagValue); err != nil {
+			return "", fmt.Errorf("--config: %w", err)
+		}
+		return flagValue, nil
+	}
+	path, err := xdg.ConfigFile()
+	if err != nil {
+		return "", fmt.Errorf("--config: %w", err)
+	}
+	return path, nil
+}
+
+// loadConfig reads the file over the defaults. A missing file is fine unless the
+// user asked for that exact path.
+func loadConfig(path string, cfg *config.Config, required bool) error {
+	err := config.Load(path, cfg)
+	switch {
+	case err == nil:
+		return nil
+	case errors.Is(err, fs.ErrNotExist):
+		if required {
+			return fmt.Errorf("--config: %w", err)
+		}
+		return nil
+	}
+	return err
+}
+
+// newCredentialSet registers the supported auth:// schemes. Env names are never
+// configurable, so there is deliberately no env scheme here.
+func newCredentialSet() (*resolver.Set, error) {
+	set := resolver.NewSet()
+
+	fileResolver, err := file.New(file.Options{})
+	if err != nil {
+		return nil, err
+	}
+	if err := set.Register(file.Scheme, fileResolver); err != nil {
+		return nil, err
+	}
+	if err := set.Register(text.Scheme, text.New()); err != nil {
+		return nil, err
+	}
+	return set, nil
+}
+
+// resolveCredential follows one order for every provider: the configured
+// providers.<name>.auth reference, then the provider's conventional environment
+// variable, then a clear error listing both.
+func resolveCredential(ctx context.Context, cfg *config.Config, spec provider.Spec, creds *resolver.Set) (secret.Secret, error) {
+	if auth := cfg.AuthFor(spec.Name); auth != "" {
+		credential, err := creds.ResolveString(ctx, auth)
 		if err != nil {
-			// Fall back only when the cache belongs to the selected provider.
-			cachedSt, cacheErr := loadCachedStatus(cfg.CachePath, prov.Name())
-			if cacheErr == nil {
-				if *outputPathFlag != "" {
-					if writeErr := formatter.WriteStatusJSON(*outputPathFlag, cachedSt, nil, options); writeErr != nil {
-						fmt.Fprintln(os.Stderr, "Unable to write status JSON:", writeErr)
-					}
-				}
-				fmt.Print(formatter.Report(cachedSt, time.Now(), options))
-				return
-			}
-			fmt.Fprintf(os.Stderr, "Unable to load %s usage: %v\n", prov.Name(), err)
-			return
+			return "", fmt.Errorf("providers.%s.auth: %w", spec.Name, err)
 		}
-		if *outputPathFlag != "" {
-			if writeErr := formatter.WriteStatusJSON(*outputPathFlag, current, nil, options); writeErr != nil {
-				fmt.Fprintln(os.Stderr, "Unable to write status JSON:", writeErr)
-			}
-		}
-		fmt.Print(formatter.Report(current, time.Now(), options))
-		return
+		return credential, nil
 	}
 
-	update := func() {
-		current, err := fetchAndSave(ctx, prov, cfg.CachePath)
-		if err != nil {
-			// If error, check if cache is available for fallback status display
-			cachedSt, cacheErr := loadCachedStatus(cfg.CachePath, prov.Name())
-			if cacheErr == nil {
-				formatter.EmitStatus(cachedSt, nil, options, *outputPathFlag)
-				return
-			}
+	if spec.EnvKey != "" {
+		if value := strings.TrimSpace(os.Getenv(spec.EnvKey)); value != "" {
+			return secret.Secret(value), nil
 		}
-		formatter.EmitStatus(current, err, options, *outputPathFlag)
+		details := fmt.Sprintf("no credentials: set providers.%s.auth or $%s", spec.Name, spec.EnvKey)
+		if spec.CredentialDesc != "" {
+			details += " (needs " + spec.CredentialDesc + ")"
+		}
+		return "", &provider.Status{Code: provider.StatusConfigError, Details: details}
 	}
 
-	update()
-	if !cfg.Watch {
-		return
-	}
-
-	ticker := time.NewTicker(cfg.Interval)
-	defer ticker.Stop()
-	for {
-		select {
-		case <-ctx.Done():
-			return
-		case <-ticker.C:
-			update()
-		}
-	}
+	// The provider needs no credential at all.
+	return "", nil
 }

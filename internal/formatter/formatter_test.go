@@ -1,11 +1,10 @@
 package formatter
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"os"
-	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -120,7 +119,7 @@ func TestAshellStatus(t *testing.T) {
 		Secondary: &provider.Window{RemainingPercent: intPtr(40)},
 	}
 	const icon = "󰫣"
-	out := AshellStatus(st, nil, DisplayOptions{
+	out := AshellStatus(st, provider.OK(), DisplayOptions{
 		Mode: "remaining",
 		Icon: icon,
 	})
@@ -135,8 +134,8 @@ func TestAshellStatusFixedWidth(t *testing.T) {
 	full := AshellStatus(&provider.UsageStatus{
 		Primary:   &provider.Window{RemainingPercent: intPtr(100)},
 		Secondary: &provider.Window{RemainingPercent: intPtr(7)},
-	}, nil, DisplayOptions{Mode: "remaining", Icon: icon}).Text
-	na := AshellStatus(nil, errors.New("boom"), DisplayOptions{Mode: "remaining", Icon: icon}).Text
+	}, provider.OK(), DisplayOptions{Mode: "remaining", Icon: icon}).Text
+	na := AshellStatus(nil, provider.Status{Code: provider.StatusNetworkError}, DisplayOptions{Mode: "remaining", Icon: icon}).Text
 
 	wantFull := fmt.Sprintf(DefaultTextFormat, icon, "100%", "  7%")
 	wantNA := fmt.Sprintf(DefaultTextFormat, icon, "N/A ", "N/A ")
@@ -153,7 +152,7 @@ func TestAshellStatusFixedWidth(t *testing.T) {
 
 	noIcon := AshellStatus(&provider.UsageStatus{
 		Primary: &provider.Window{RemainingPercent: intPtr(93)},
-	}, nil, DisplayOptions{Mode: "remaining"}).Text
+	}, provider.OK(), DisplayOptions{Mode: "remaining"}).Text
 	wantNoIcon := fmt.Sprintf(DefaultTextFormat, "", " 93%", "N/A ")
 	if noIcon != wantNoIcon {
 		t.Errorf("unexpected no-icon output: %q, want %q", noIcon, wantNoIcon)
@@ -165,7 +164,7 @@ func TestAshellStatusCustomFormat(t *testing.T) {
 		Primary:   &provider.Window{RemainingPercent: intPtr(93)},
 		Secondary: &provider.Window{RemainingPercent: intPtr(87)},
 	}
-	out := AshellStatus(st, nil, DisplayOptions{
+	out := AshellStatus(st, provider.OK(), DisplayOptions{
 		Mode:       "remaining",
 		TextFormat: "%s|%s|%s",
 	})
@@ -174,51 +173,81 @@ func TestAshellStatusCustomFormat(t *testing.T) {
 	}
 }
 
-func TestLegacyStatusJSON(t *testing.T) {
-	st := &provider.UsageStatus{
-		Provider:  "agy",
-		Primary:   &provider.Window{RemainingPercent: intPtr(97)},
-		Secondary: &provider.Window{RemainingPercent: intPtr(40)},
+func TestEmitWritesSelectedFormat(t *testing.T) {
+	st := &provider.UsageStatus{Primary: &provider.Window{RemainingPercent: intPtr(74)}}
+
+	tests := []struct {
+		format Format
+		want   string
+	}{
+		{FormatJSON, `"remaining":[{"5h":74}]`},
+		{FormatAshell, `"text":`},
+		{FormatText, " 74%"},
 	}
-	out := legacyStatusJSON(st, nil, DisplayOptions{
-		Mode: "used",
-		Icon: "󰫣",
-		JSON: true,
-	})
-	if out.Name != "agy" {
-		t.Errorf("out.Name = %q, want agy", out.Name)
-	}
-	if out.Usage["5h"] != 3 {
-		t.Errorf("out.Usage[\"5h\"] = %v, want 3", out.Usage["5h"])
-	}
-	if out.Usage["1w"] != 60 {
-		t.Errorf("out.Usage[\"1w\"] = %v, want 60", out.Usage["1w"])
+
+	for _, tc := range tests {
+		var out, errOut bytes.Buffer
+		if err := Emit(&out, &errOut, "openai", st, provider.OK(), DisplayOptions{Format: tc.format}); err != nil {
+			t.Fatalf("%s: %v", tc.format, err)
+		}
+		if !strings.Contains(out.String(), tc.want) {
+			t.Errorf("%s output = %q, want %q", tc.format, out.String(), tc.want)
+		}
+		if errOut.Len() != 0 {
+			t.Errorf("%s wrote to stderr: %q", tc.format, errOut.String())
+		}
 	}
 }
 
-func TestWriteStatusJSON(t *testing.T) {
-	outputPath := filepath.Join(t.TempDir(), "nested", "status.json")
-	st := &provider.UsageStatus{
-		Primary: &provider.Window{RemainingPercent: intPtr(74)},
+func TestEmitFailureKeepsStdoutValid(t *testing.T) {
+	status := provider.Status{Code: provider.StatusRateLimited, Details: "HTTP 429, retry after 42s"}
+
+	for _, format := range []Format{FormatJSON, FormatAshell, FormatText} {
+		var out, errOut bytes.Buffer
+		err := Emit(&out, &errOut, "opencode-go", nil, status, DisplayOptions{Format: format})
+		if !errors.Is(err, ErrReported) {
+			t.Fatalf("%s: error = %v, want ErrReported", format, err)
+		}
+		if out.Len() == 0 {
+			t.Errorf("%s: stdout must still carry output", format)
+		}
+		got := errOut.String()
+		for _, want := range []string{"RATE_LIMITED", "retry after 42s"} {
+			if !strings.Contains(got, want) {
+				t.Errorf("%s stderr = %q, missing %q", format, got, want)
+			}
+		}
+	}
+}
+
+func TestEmitFailureJSONIsParseable(t *testing.T) {
+	var out, errOut bytes.Buffer
+	status := provider.Status{Code: provider.StatusUnauthorized, Details: "HTTP 401, credential rejected"}
+	_ = Emit(&out, &errOut, "opencode-go", nil, status, DisplayOptions{Format: FormatJSON})
+
+	var decoded map[string]any
+	if err := json.Unmarshal(out.Bytes(), &decoded); err != nil {
+		t.Fatalf("stdout is not valid JSON: %v (%q)", err, out.String())
+	}
+	if decoded["provider"] != "opencode-go" {
+		t.Errorf("provider = %v, want the failing provider", decoded["provider"])
+	}
+	if strings.Contains(out.String(), "\"remaining\"") {
+		t.Errorf("failure must not emit an array: %s", out.String())
+	}
+}
+
+func TestReportHonoursTimeLayout(t *testing.T) {
+	now := time.Date(2026, time.August, 1, 12, 34, 0, 0, time.UTC)
+	st := &provider.UsageStatus{Provider: "openai", Primary: &provider.Window{RemainingPercent: intPtr(50)}}
+
+	got := Report(st, now, DisplayOptions{RemainingChar: "#", UsedChar: "-", TimeLayout: "15:04"})
+	if !strings.Contains(got, "Query time: 12:34") {
+		t.Errorf("custom layout ignored:\n%s", got)
 	}
 
-	if err := WriteStatusJSON(outputPath, st, nil, DisplayOptions{
-		Mode: "remaining",
-		Icon: "codex",
-	}); err != nil {
-		t.Fatalf("WriteStatusJSON failed: %v", err)
-	}
-
-	contents, err := os.ReadFile(outputPath)
-	if err != nil {
-		t.Fatalf("failed to read output JSON: %v", err)
-	}
-	var out AshellOutput
-	if err := json.Unmarshal(contents, &out); err != nil {
-		t.Fatalf("failed to unmarshal output JSON: %v", err)
-	}
-
-	if out.Text != fmt.Sprintf(DefaultTextFormat, "codex", " 74%", "N/A ") || out.Alt != "available" {
-		t.Fatalf("unexpected output metadata: %+v", out)
+	got = Report(st, now, DisplayOptions{RemainingChar: "#", UsedChar: "-"})
+	if !strings.Contains(got, "Query time: 2026-08-01 12:34") {
+		t.Errorf("default layout wrong:\n%s", got)
 	}
 }

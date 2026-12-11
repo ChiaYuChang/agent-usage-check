@@ -35,12 +35,11 @@ type Credit struct {
 
 // UsageStatus represents standard usage information across providers.
 type UsageStatus struct {
-	Provider  string    `json:"provider"`
-	UpdatedAt time.Time `json:"updated_at"`
-	Groups    []Group   `json:"groups,omitempty"`
-	Primary   *Window   `json:"primary,omitempty"`
-	Secondary *Window   `json:"secondary,omitempty"`
-	Credits   []Credit  `json:"credits,omitempty"`
+	Provider  string   `json:"provider"`
+	Groups    []Group  `json:"groups,omitempty"`
+	Primary   *Window  `json:"primary,omitempty"`
+	Secondary *Window  `json:"secondary,omitempty"`
+	Credits   []Credit `json:"credits,omitempty"`
 }
 
 // Provider is the interface all agent usage providers must implement.

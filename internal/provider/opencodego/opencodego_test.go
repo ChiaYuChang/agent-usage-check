@@ -4,8 +4,6 @@ import (
 	"context"
 	"net/http"
 	"net/http/httptest"
-	"os"
-	"path/filepath"
 	"testing"
 
 	"agent-usage-check/internal/provider"
@@ -35,7 +33,10 @@ func TestFetchUsage(t *testing.T) {
 	server := testServer(t, sampleUsageJSON, http.StatusOK, "test-key")
 	defer server.Close()
 
-	p := New("test-key", "", server.URL, server.Client())
+	p, err := New(Options{Token: "test-key", Endpoint: server.URL, HTTP: server.Client()})
+	if err != nil {
+		t.Fatal(err)
+	}
 
 	st, err := p.FetchUsage(context.Background())
 	if err != nil {
@@ -77,7 +78,10 @@ func TestFetchUsageUnauthorized(t *testing.T) {
 	server := testServer(t, `{"type":"error"}`, http.StatusUnauthorized, "bad-key")
 	defer server.Close()
 
-	p := New("bad-key", "", server.URL, server.Client())
+	p, err := New(Options{Token: "bad-key", Endpoint: server.URL, HTTP: server.Client()})
+	if err != nil {
+		t.Fatal(err)
+	}
 	if _, err := p.FetchUsage(context.Background()); err == nil {
 		t.Fatal("expected error for 401, got nil")
 	}
@@ -87,55 +91,11 @@ func TestFetchUsageNoSubscription(t *testing.T) {
 	server := testServer(t, `{"type":"error"}`, http.StatusForbidden, "test-key")
 	defer server.Close()
 
-	p := New("test-key", "", server.URL, server.Client())
+	p, err := New(Options{Token: "test-key", Endpoint: server.URL, HTTP: server.Client()})
+	if err != nil {
+		t.Fatal(err)
+	}
 	if _, err := p.FetchUsage(context.Background()); err == nil {
 		t.Fatal("expected error for 403, got nil")
-	}
-}
-
-func TestResolveAPIKeyFromAuthFile(t *testing.T) {
-	authFile := filepath.Join(t.TempDir(), "auth.json")
-	if err := os.WriteFile(authFile, []byte(`{"opencode-go":{"key":"file-key"}}`), 0600); err != nil {
-		t.Fatal(err)
-	}
-
-	p := New("", authFile, "http://127.0.0.1/", nil)
-	t.Setenv("OPENCODE_API_KEY", "")
-	t.Setenv("ZEN_API_KEY", "")
-
-	key, err := p.resolveAPIKey()
-	if err != nil {
-		t.Fatalf("resolveAPIKey failed: %v", err)
-	}
-	if key != "file-key" {
-		t.Errorf("key = %q, want file-key", key)
-	}
-}
-
-func TestResolveAPIKeyPrefersEnvOverAuthFile(t *testing.T) {
-	authFile := filepath.Join(t.TempDir(), "auth.json")
-	if err := os.WriteFile(authFile, []byte(`{"opencode-go":{"key":"file-key"}}`), 0600); err != nil {
-		t.Fatal(err)
-	}
-
-	p := New("", authFile, "http://127.0.0.1/", nil)
-	t.Setenv("OPENCODE_API_KEY", "env-key")
-
-	key, err := p.resolveAPIKey()
-	if err != nil {
-		t.Fatalf("resolveAPIKey failed: %v", err)
-	}
-	if key != "env-key" {
-		t.Errorf("key = %q, want env-key", key)
-	}
-}
-
-func TestResolveAPIKeyMissing(t *testing.T) {
-	p := New("", filepath.Join(t.TempDir(), "nonexistent.json"), "http://127.0.0.1/", nil)
-	t.Setenv("OPENCODE_API_KEY", "")
-	t.Setenv("ZEN_API_KEY", "")
-
-	if _, err := p.resolveAPIKey(); err == nil {
-		t.Fatal("expected error when no key is available, got nil")
 	}
 }

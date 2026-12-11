@@ -57,15 +57,24 @@ func defaultExecCommand(ctx context.Context, name string, args ...string) ([]byt
 	return cmd.Output()
 }
 
-func New(binPath, targetGroup string) *Provider {
-	if binPath == "" {
-		binPath = DefaultBinaryPath
+// Options configures the provider. Agy needs no credential: the binary carries
+// its own session.
+type Options struct {
+	Exec  string
+	Group string
+}
+
+// New validates its inputs so a half-built provider fails here rather than on
+// the first fetch.
+func New(opts Options) (*Provider, error) {
+	if opts.Exec == "" {
+		opts.Exec = DefaultBinaryPath
 	}
 	return &Provider{
-		BinaryPath:  binPath,
-		TargetGroup: targetGroup,
+		BinaryPath:  opts.Exec,
+		TargetGroup: opts.Group,
 		ExecCommand: defaultExecCommand,
-	}
+	}, nil
 }
 
 func (p *Provider) Name() string {
@@ -170,7 +179,6 @@ func (p *Provider) FetchUsage(ctx context.Context) (*provider.UsageStatus, error
 
 	return &provider.UsageStatus{
 		Provider:  p.Name(),
-		UpdatedAt: now,
 		Groups:    groups,
 		Primary:   selectedGroup.Primary,
 		Secondary: selectedGroup.Secondary,

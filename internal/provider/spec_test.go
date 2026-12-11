@@ -19,10 +19,22 @@ var envKeyPattern = regexp.MustCompile(`^[A-Z_][A-Z0-9_]*$`)
 // pairing here makes a mismatch a test failure instead of a silent drift.
 func specs() map[provider.Spec]provider.Provider {
 	client := &http.Client{}
+	oai, err := openai.New(openai.Options{Token: "token", HTTP: client})
+	if err != nil {
+		panic(err)
+	}
+	antigravity, err := agy.New(agy.Options{Exec: "agy"})
+	if err != nil {
+		panic(err)
+	}
+	ocg, err := opencodego.New(opencodego.Options{Token: "key", HTTP: client})
+	if err != nil {
+		panic(err)
+	}
 	return map[provider.Spec]provider.Provider{
-		openai.Spec:     openai.New("/dev/null", client),
-		agy.Spec:        agy.New("agy", ""),
-		opencodego.Spec: opencodego.New("key", "", "", client),
+		openai.Spec:     oai,
+		agy.Spec:        antigravity,
+		opencodego.Spec: ocg,
 	}
 }
 

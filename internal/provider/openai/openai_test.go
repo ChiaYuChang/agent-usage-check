@@ -40,9 +40,16 @@ func TestOpenAIFetchUsage(t *testing.T) {
 		t.Fatalf("failed to write auth file: %v", err)
 	}
 
-	p := New(authFile, server.Client())
-	p.UsageEndpoint = server.URL + "/usage"
-	p.CreditsEndpoint = server.URL + "/credits"
+	token, err := provider.TokenOrJSON([]byte(`{"tokens":{"access_token":"test-token"}}`), ParseToken)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p, err := New(Options{Token: token, HTTP: server.Client()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	p.usageEndpoint = server.URL + "/usage"
+	p.creditsEndpoint = server.URL + "/credits"
 
 	st, err := p.FetchUsage(context.Background())
 	if err != nil {

@@ -4,20 +4,16 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"net/http"
-	"os"
-	"path/filepath"
-	"strings"
 	"time"
 
 	"agent-usage-check/internal/provider"
+	"agent-usage-check/internal/secret"
 )
 
 const (
 	DefaultCreditsEndpoint = "https://chatgpt.com/backend-api/wham/rate-limit-reset-credits"
 	DefaultUsageEndpoint   = "https://chatgpt.com/backend-api/wham/usage"
-	DefaultAuthFile        = "~/.codex/auth.json"
 )
 
 // Spec declares this provider's fixed identity.
@@ -60,57 +56,51 @@ type creditsResponse struct {
 	Items                 []creditItem `json:"items"`
 }
 
+// Provider reads the ChatGPT/Codex usage and credits endpoints.
 type Provider struct {
-	AuthPath        string
-	CreditsEndpoint string
-	UsageEndpoint   string
-	HTTPClient      *http.Client
+	token           secret.Secret
+	creditsEndpoint string
+	usageEndpoint   string
+	client          *http.Client
 }
 
-func New(authPath string, httpClient *http.Client) *Provider {
-	if authPath == "" {
-		authPath = DefaultAuthFile
+// Options configures a provider. The caller resolves the credential first, so a
+// missing or unreadable credential never reaches this constructor.
+type Options struct {
+	Token secret.Secret
+	HTTP  *http.Client
+}
+
+// New validates its inputs so a half-built provider fails here rather than on
+// the first fetch.
+func New(opts Options) (*Provider, error) {
+	if opts.Token.IsEmpty() {
+		return nil, errors.New("openai: token is required")
 	}
-	if httpClient == nil {
-		httpClient = &http.Client{Timeout: 15 * time.Second}
+	client := opts.HTTP
+	if client == nil {
+		client = &http.Client{Timeout: 15 * time.Second}
 	}
 	return &Provider{
-		AuthPath:        authPath,
-		CreditsEndpoint: DefaultCreditsEndpoint,
-		UsageEndpoint:   DefaultUsageEndpoint,
-		HTTPClient:      httpClient,
-	}
+		token:           opts.Token,
+		creditsEndpoint: DefaultCreditsEndpoint,
+		usageEndpoint:   DefaultUsageEndpoint,
+		client:          client,
+	}, nil
 }
 
-func (p *Provider) Name() string {
-	return "openai"
-}
+// Name implements provider.Provider.
+func (p *Provider) Name() string { return "openai" }
 
-func expandPath(path string) string {
-	if strings.HasPrefix(path, "~/") || path == "~" {
-		home, err := os.UserHomeDir()
-		if err == nil {
-			if path == "~" {
-				return home
-			}
-			return filepath.Join(home, path[2:])
-		}
-	}
-	return path
-}
-
-func readToken(path string) (string, error) {
-	contents, err := os.ReadFile(expandPath(path))
-	if err != nil {
-		return "", err
-	}
-
+// ParseToken extracts tokens.access_token from a Codex auth.json document. The
+// credential may also be a bare token, which provider.TokenOrJSON handles.
+func ParseToken(raw []byte) (string, error) {
 	var auth authFile
-	if err := json.Unmarshal(contents, &auth); err != nil {
+	if err := json.Unmarshal(raw, &auth); err != nil {
 		return "", err
 	}
 	if auth.Tokens.AccessToken == "" {
-		return "", errors.New("access token is missing")
+		return "", errors.New("tokens.access_token is missing")
 	}
 	return auth.Tokens.AccessToken, nil
 }
@@ -130,7 +120,7 @@ func getJSON(ctx context.Context, client *http.Client, endpoint, token string, d
 	}
 	defer func() { _ = response.Body.Close() }()
 	if response.StatusCode < http.StatusOK || response.StatusCode >= http.StatusMultipleChoices {
-		return fmt.Errorf("unexpected HTTP status %d", response.StatusCode)
+		return provider.StatusError(response)
 	}
 	return json.NewDecoder(response.Body).Decode(destination)
 }
@@ -163,21 +153,17 @@ func convertWindow(w *windowResponse) *provider.Window {
 }
 
 func (p *Provider) FetchUsage(ctx context.Context) (*provider.UsageStatus, error) {
-	token, err := readToken(p.AuthPath)
-	if err != nil {
-		return nil, err
-	}
-
-	client := p.HTTPClient
+	token := p.token.Raw()
+	client := p.client
 	if client == nil {
 		client = &http.Client{Timeout: 15 * time.Second}
 	}
 
-	creditsEp := p.CreditsEndpoint
+	creditsEp := p.creditsEndpoint
 	if creditsEp == "" {
 		creditsEp = DefaultCreditsEndpoint
 	}
-	usageEp := p.UsageEndpoint
+	usageEp := p.usageEndpoint
 	if usageEp == "" {
 		usageEp = DefaultUsageEndpoint
 	}
@@ -235,7 +221,6 @@ func (p *Provider) FetchUsage(ctx context.Context) (*provider.UsageStatus, error
 
 	return &provider.UsageStatus{
 		Provider:  p.Name(),
-		UpdatedAt: time.Now(),
 		Groups:    []provider.Group{group},
 		Primary:   primaryWin,
 		Secondary: secondaryWin,

@@ -65,7 +65,7 @@ const sampleAgyJSON = `{
 }`
 
 func TestAgyFetchUsage(t *testing.T) {
-	p := New("agy", "")
+	p, _ := New(Options{Exec: "agy"})
 	p.ExecCommand = func(ctx context.Context, name string, args ...string) ([]byte, error) {
 		return []byte(sampleAgyJSON), nil
 	}
@@ -97,7 +97,7 @@ func TestAgyFetchUsage(t *testing.T) {
 }
 
 func TestAgyFetchUsageWithTargetGroup(t *testing.T) {
-	p := New("agy", "Claude")
+	p, _ := New(Options{Exec: "agy", Group: "Claude"})
 	p.ExecCommand = func(ctx context.Context, name string, args ...string) ([]byte, error) {
 		return []byte(sampleAgyJSON), nil
 	}

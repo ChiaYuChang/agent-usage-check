@@ -2,32 +2,66 @@ package formatter
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
-	"os"
-	"path/filepath"
+	"io"
 	"strings"
 	"time"
 
-	"agent-usage-check/internal/cache"
 	"agent-usage-check/internal/provider"
 )
 
-type DisplayOptions struct {
-	Mode          string
-	RemainingChar string
-	UsedChar      string
-	Icon          string
-	JSON          bool
-	Text          bool
-	TextFormat    string
-}
+// ErrReported signals that a failure reason has already been written to the
+// error writer. Callers must exit non-zero without printing it again.
+var ErrReported = errors.New("failure already reported")
 
-// DefaultTextFormat renders the status bar text at a fixed width:
-// icon in 2 cells, each value in 4 cells (numbers via %3d%%, missing as "N/A ").
+// Format selects how a status is rendered.
+type Format string
+
+const (
+	// FormatJSON emits the structured document built by NewJSON.
+	FormatJSON Format = "json"
+	// FormatAshell emits the {"text","alt"} pair a bar can consume directly.
+	FormatAshell Format = "ashell"
+	// FormatText emits one fixed-width line.
+	FormatText Format = "text"
+)
+
+// DefaultTextFormat renders the status bar text at a fixed width: icon in 2
+// cells, each value in 4 cells (numbers via %3d%%, missing as "N/A ").
 // It takes (icon, 5hr-value, 1w-value), all pre-rendered strings.
 const DefaultTextFormat = "%2s  5hr: %s 1w: %s"
 
-// textValue renders a percentage as a fixed 4-char field.
+// DefaultTimeLayout is used when none is configured.
+const DefaultTimeLayout = "2006-01-02 15:04"
+
+// DisplayOptions carries every rendering knob. It is deliberately flat so the
+// formatter needs no knowledge of the configuration schema.
+type DisplayOptions struct {
+	Format        Format
+	Mode          string
+	Icon          string
+	RemainingChar string
+	UsedChar      string
+	TextFormat    string
+	TimeLayout    string
+}
+
+func (o DisplayOptions) textFormat() string {
+	if o.TextFormat == "" {
+		return DefaultTextFormat
+	}
+	return o.TextFormat
+}
+
+func (o DisplayOptions) timeLayout() string {
+	if o.TimeLayout == "" {
+		return DefaultTimeLayout
+	}
+	return o.TimeLayout
+}
+
+// textValue renders a percentage as a fixed 4-cell field.
 func textValue(ok bool, v int) string {
 	if !ok {
 		return "N/A "
@@ -35,37 +69,34 @@ func textValue(ok bool, v int) string {
 	return fmt.Sprintf("%3d%%", v)
 }
 
+// AshellOutput is the {"text","alt"} pair consumed by status bars.
 type AshellOutput struct {
 	Text string `json:"text"`
 	Alt  string `json:"alt"`
 }
 
-type legacyJSONOutput struct {
-	Name   string         `json:"name"`
-	Icon   string         `json:"icon"`
-	Usage  map[string]any `json:"usage"`
-	Alt    string         `json:"alt"`
-	Groups []any          `json:"groups,omitempty"`
-}
-
+// WindowDetails renders one window for the detail report.
 func WindowDetails(label string, value *provider.Window, options DisplayOptions) string {
 	remaining, ok := provider.Percentage(value)
 	if !ok {
-		return fmt.Sprintf("%s: %s\n[%s]", label, provider.NotApplicable, provider.Bar(value, 28, options.RemainingChar, options.UsedChar))
+		return fmt.Sprintf("%s: %s\n[%s]", label, provider.NotApplicable,
+			provider.Bar(value, 28, options.RemainingChar, options.UsedChar))
 	}
+
 	used := 100 - remaining
-	details := fmt.Sprintf("%s: %d%% remaining, %d%% used\n[%s]", label, remaining, used, provider.Bar(value, 28, options.RemainingChar, options.UsedChar))
+	details := fmt.Sprintf("%s: %d%% remaining, %d%% used\n[%s]", label, remaining, used,
+		provider.Bar(value, 28, options.RemainingChar, options.UsedChar))
 	if value.ResetAfter != nil {
 		details += "\nReset in: " + provider.DurationString(*value.ResetAfter)
 	} else if value.ResetTime != nil {
-		now := time.Now()
-		if value.ResetTime.After(now) {
-			details += "\nReset in: " + provider.DurationString(value.ResetTime.Sub(now))
+		if remaining := value.ResetTime.Sub(time.Now()); remaining > 0 {
+			details += "\nReset in: " + provider.DurationString(remaining)
 		}
 	}
 	return details
 }
 
+// Report renders the detailed multi-line report.
 func Report(st *provider.UsageStatus, now time.Time, options DisplayOptions) string {
 	if st == nil {
 		return "No usage data available.\n"
@@ -75,12 +106,14 @@ func Report(st *provider.UsageStatus, now time.Time, options DisplayOptions) str
 	if queryTime.IsZero() {
 		queryTime = time.Now()
 	}
-	timeStr := queryTime.Format("2006-01-02 15:04")
+	timeStr := queryTime.Format(options.timeLayout())
 
 	var output strings.Builder
-	if st.Provider == "opencode-go" {
+	switch st.Provider {
+	case "opencode-go":
 		output.WriteString("OpenCode Go Usage\n")
 		fmt.Fprintf(&output, "Query time: %s\n\n", timeStr)
+
 		group := provider.Group{Primary: st.Primary, Secondary: st.Secondary, Windows: map[string]*provider.Window{}}
 		if len(st.Groups) > 0 {
 			group = st.Groups[0]
@@ -107,29 +140,29 @@ func Report(st *provider.UsageStatus, now time.Time, options DisplayOptions) str
 			output.WriteString("\n")
 		}
 		return output.String()
-	}
-	if st.Provider == "agy" {
+
+	case "agy":
 		output.WriteString("Antigravity (AGY) Usage\n")
 		fmt.Fprintf(&output, "Query time: %s\n\n", timeStr)
 		for i, group := range st.Groups {
 			if i > 0 {
 				output.WriteString("\n----------------------------------------\n\n")
 			}
-			output.WriteString(fmt.Sprintf("[%s]\n", group.Name))
+			fmt.Fprintf(&output, "[%s]\n", group.Name)
 			if group.Description != "" {
-				output.WriteString(fmt.Sprintf("%s\n\n", group.Description))
+				fmt.Fprintf(&output, "%s\n\n", group.Description)
 			}
 
-			if w5h, ok := group.Windows["5h"]; ok {
-				output.WriteString(WindowDetails("5h", w5h, options))
+			if w, ok := group.Windows["5h"]; ok {
+				output.WriteString(WindowDetails("5h", w, options))
 				output.WriteString("\n\n")
 			} else if group.Primary != nil {
 				output.WriteString(WindowDetails("Primary", group.Primary, options))
 				output.WriteString("\n\n")
 			}
 
-			if w1w, ok := group.Windows["1w"]; ok {
-				output.WriteString(WindowDetails("1w", w1w, options))
+			if w, ok := group.Windows["1w"]; ok {
+				output.WriteString(WindowDetails("1w", w, options))
 				output.WriteString("\n")
 			} else if group.Secondary != nil {
 				output.WriteString(WindowDetails("Secondary", group.Secondary, options))
@@ -139,7 +172,7 @@ func Report(st *provider.UsageStatus, now time.Time, options DisplayOptions) str
 		return output.String()
 	}
 
-	// Default OpenAI / Codex format
+	// Default OpenAI / Codex layout.
 	output.WriteString("Codex usage\n")
 	fmt.Fprintf(&output, "Query time: %s\n\n", timeStr)
 	output.WriteString(WindowDetails("5h", st.Primary, options))
@@ -165,209 +198,55 @@ func Report(st *provider.UsageStatus, now time.Time, options DisplayOptions) str
 	return output.String()
 }
 
-func AshellStatus(st *provider.UsageStatus, err error, options DisplayOptions) AshellOutput {
-	format := options.TextFormat
-	if format == "" {
-		format = DefaultTextFormat
-	}
+// AshellStatus renders the {"text","alt"} pair.
+func AshellStatus(st *provider.UsageStatus, status provider.Status, options DisplayOptions) AshellOutput {
 	output := AshellOutput{
-		Text: fmt.Sprintf(format, options.Icon, textValue(false, 0), textValue(false, 0)),
+		Text: fmt.Sprintf(options.textFormat(), options.Icon, textValue(false, 0), textValue(false, 0)),
 		Alt:  "error",
 	}
-	if err == nil && st != nil {
-		primary, primaryOK := provider.Percentage(st.Primary)
-		secondary, secondaryOK := provider.Percentage(st.Secondary)
-		primaryNum := 0
-		secondaryNum := 0
-		if primaryOK {
-			if options.Mode == "used" {
-				primaryNum = 100 - primary
-			} else {
-				primaryNum = primary
-			}
-		}
-		if secondaryOK {
-			if options.Mode == "used" {
-				secondaryNum = 100 - secondary
-			} else {
-				secondaryNum = secondary
-			}
-		}
-		output.Text = fmt.Sprintf(format, options.Icon,
-			textValue(primaryOK, primaryNum), textValue(secondaryOK, secondaryNum))
-		if (primaryOK && primary == 0) || (secondaryOK && secondary == 0) {
-			output.Alt = "exhausted"
-		} else {
-			output.Alt = "available"
-		}
-	}
-	return output
-}
-
-func legacyStatusJSON(st *provider.UsageStatus, err error, options DisplayOptions) legacyJSONOutput {
-	providerName := "openai"
-	if st != nil && st.Provider != "" {
-		providerName = st.Provider
-	}
-	out := legacyJSONOutput{
-		Name: providerName,
-		Icon: options.Icon,
-		Usage: map[string]any{
-			"5h": provider.NotApplicable,
-			"1w": provider.NotApplicable,
-		},
-		Alt: "error",
-	}
-	if err != nil || st == nil {
-		return out
+	if !status.IsOK() || st == nil {
+		return output
 	}
 
 	primary, primaryOK := provider.Percentage(st.Primary)
 	secondary, secondaryOK := provider.Percentage(st.Secondary)
-	if primaryOK {
-		if options.Mode == "used" {
-			out.Usage["5h"] = 100 - primary
-		} else {
-			out.Usage["5h"] = primary
-		}
+	primaryNum := primary
+	secondaryNum := secondary
+	if options.Mode == "used" {
+		primaryNum = 100 - primary
+		secondaryNum = 100 - secondary
 	}
-	if secondaryOK {
-		if options.Mode == "used" {
-			out.Usage["1w"] = 100 - secondary
-		} else {
-			out.Usage["1w"] = secondary
-		}
-	}
-	if monthly, monthlyOK := monthlyPercentage(st); monthlyOK {
-		if options.Mode == "used" {
-			out.Usage["monthly"] = 100 - monthly
-		} else {
-			out.Usage["monthly"] = monthly
-		}
-	}
+
+	output.Text = fmt.Sprintf(options.textFormat(), options.Icon,
+		textValue(primaryOK, primaryNum), textValue(secondaryOK, secondaryNum))
 	if (primaryOK && primary == 0) || (secondaryOK && secondary == 0) {
-		out.Alt = "exhausted"
+		output.Alt = "exhausted"
 	} else {
-		out.Alt = "available"
+		output.Alt = "available"
 	}
-
-	if len(st.Groups) > 0 {
-		for _, g := range st.Groups {
-			groupMap := map[string]any{
-				"name": g.Name,
-			}
-			if p, ok := provider.Percentage(g.Primary); ok {
-				if options.Mode == "used" {
-					groupMap["5h"] = 100 - p
-				} else {
-					groupMap["5h"] = p
-				}
-			}
-			if s, ok := provider.Percentage(g.Secondary); ok {
-				if options.Mode == "used" {
-					groupMap["1w"] = 100 - s
-				} else {
-					groupMap["1w"] = s
-				}
-			}
-			if m, ok := groupMonthlyPercentage(&g); ok {
-				if options.Mode == "used" {
-					groupMap["monthly"] = 100 - m
-				} else {
-					groupMap["monthly"] = m
-				}
-			}
-			out.Groups = append(out.Groups, groupMap)
-		}
-	}
-
-	return out
+	return output
 }
 
-// monthlyPercentage extracts the remaining percentage of the monthly window
-// (used by the opencode-go provider) from the first group carrying one.
-func monthlyPercentage(st *provider.UsageStatus) (int, bool) {
-	if st == nil {
-		return 0, false
-	}
-	for i := range st.Groups {
-		if m, ok := groupMonthlyPercentage(&st.Groups[i]); ok {
-			return m, true
-		}
-	}
-	return 0, false
-}
-
-func groupMonthlyPercentage(g *provider.Group) (int, bool) {
-	if g == nil {
-		return 0, false
-	}
-	if w, ok := g.Windows["monthly"]; ok {
-		if m, ok := provider.Percentage(w); ok {
-			return m, true
-		}
-	}
-	if w, ok := g.Windows["1m"]; ok {
-		if m, ok := provider.Percentage(w); ok {
-			return m, true
-		}
-	}
-	return 0, false
-}
-
-func WriteStatusJSON(path string, st *provider.UsageStatus, err error, options DisplayOptions) error {
-	var output any = AshellStatus(st, err, options)
-	if options.JSON {
-		output = legacyStatusJSON(st, err, options)
-	}
-	contents, jsonErr := json.Marshal(output)
-	if jsonErr != nil {
-		return jsonErr
-	}
-	contents = append(contents, '\n')
-
-	realPath := cache.ExpandPath(path)
-	directory := filepath.Dir(realPath)
-	if mkErr := os.MkdirAll(directory, 0755); mkErr != nil {
-		return mkErr
+// Emit writes one status to out and any failure reason to errOut. The selected
+// format always produces valid output, so a consumer can parse stdout even when
+// the fetch failed; the reason is only ever written to stderr.
+func Emit(out, errOut io.Writer, providerName string, st *provider.UsageStatus, status provider.Status, options DisplayOptions) error {
+	var marshalErr error
+	switch options.Format {
+	case FormatJSON:
+		marshalErr = json.NewEncoder(out).Encode(NewJSON(providerName, st, status, options))
+	case FormatText:
+		_, marshalErr = fmt.Fprintln(out, AshellStatus(st, status, options).Text)
+	default: // FormatAshell
+		marshalErr = json.NewEncoder(out).Encode(AshellStatus(st, status, options))
 	}
 
-	temporary, tmpErr := os.CreateTemp(directory, ".agent-usage-check-*.json")
-	if tmpErr != nil {
-		return tmpErr
+	if marshalErr != nil {
+		return marshalErr
 	}
-	temporaryPath := temporary.Name()
-	defer func() { _ = os.Remove(temporaryPath) }()
-
-	if chErr := temporary.Chmod(0644); chErr != nil {
-		_ = temporary.Close()
-		return chErr
+	if !status.IsOK() {
+		fmt.Fprintf(errOut, "agent-usage-check: %s\n", status.Error())
+		return ErrReported
 	}
-	if _, wrErr := temporary.Write(contents); wrErr != nil {
-		_ = temporary.Close()
-		return wrErr
-	}
-	if clErr := temporary.Close(); clErr != nil {
-		return clErr
-	}
-	return os.Rename(temporaryPath, realPath)
-}
-
-func EmitStatus(st *provider.UsageStatus, err error, options DisplayOptions, outputPath string) {
-	if outputPath != "" {
-		if writeErr := WriteStatusJSON(outputPath, st, err, options); writeErr != nil {
-			fmt.Fprintln(os.Stderr, "Unable to write status JSON:", writeErr)
-		}
-		return
-	}
-	if options.Text {
-		fmt.Println(AshellStatus(st, err, options).Text)
-		return
-	}
-	if options.JSON {
-		out := legacyStatusJSON(st, err, options)
-		_ = json.NewEncoder(os.Stdout).Encode(out)
-		return
-	}
-	_ = json.NewEncoder(os.Stdout).Encode(AshellStatus(st, err, options))
+	return nil
 }

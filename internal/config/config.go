@@ -1,202 +1,369 @@
+// Package config loads, defaults and validates the YAML configuration. It is
+// the only package that knows the on-disk schema.
 package config
 
 import (
+	"errors"
+	"fmt"
+	"io"
+	"net"
+	"net/url"
 	"os"
 	"strings"
-	"time"
 
-	"agent-usage-check/internal/cache"
 	"gopkg.in/yaml.v3"
+
+	"agent-usage-check/internal/pathx"
+	"agent-usage-check/internal/resolver"
 )
 
+// Output formats accepted by format.
 const (
-	DefaultInterval         = 2 * time.Minute
-	DefaultConfigFile       = "~/.config/agent-usage-check/config.yaml"
-	DefaultCacheFile        = "~/.config/agent-usage-check/cache.json"
-	DefaultAuthFile         = "~/.codex/auth.json"
-	DefaultAgyBin           = "agy"
-	DefaultOpencodeEndpoint = "https://opencode.ai/inference/go/v1/usage"
+	FormatJSON   = "json"
+	FormatAshell = "ashell"
+	FormatText   = "text"
 )
 
-type YAMLConfig struct {
-	Provider            string    `yaml:"provider"`
-	Display             string    `yaml:"display"`
-	Interval            string    `yaml:"interval"`
-	RemainingChar       string    `yaml:"remaining_char"`
-	RemainingCharAlt    string    `yaml:"remaining-char"`
-	UsedChar            string    `yaml:"used_char"`
-	UsedCharAlt         string    `yaml:"used-char"`
-	IconNode            yaml.Node `yaml:"icon"`
-	CachePath           string    `yaml:"cache_path"`
-	CachePathAlt        string    `yaml:"cache-path"`
-	AuthPath            string    `yaml:"auth_path"`
-	AuthPathAlt         string    `yaml:"auth-path"`
-	AgyPath             string    `yaml:"agy_path"`
-	AgyPathAlt          string    `yaml:"agy-path"`
-	AgyGroup            string    `yaml:"agy_group"`
-	AgyGroupAlt         string    `yaml:"agy-group"`
-	OpencodeAPIKey      string    `yaml:"opencode_api_key"`
-	OpencodeAPIKeyAlt   string    `yaml:"opencode-api-key"`
-	OpencodeAuthPath    string    `yaml:"opencode_auth_path"`
-	OpencodeAuthPathAlt string    `yaml:"opencode-auth-path"`
-	OpencodeEndpoint    string    `yaml:"opencode_endpoint"`
-	OpencodeEndpointAlt string    `yaml:"opencode-endpoint"`
-	JSON                bool      `yaml:"json"`
-	Text                bool      `yaml:"text"`
-	TextFormat          string    `yaml:"text_format"`
-	TextFormatAlt       string    `yaml:"text-format"`
-	Watch               bool      `yaml:"watch"`
-}
+// Display modes accepted by display.mode.
+const (
+	ModeRemaining = "remaining"
+	ModeUsed      = "used"
+)
 
+// Defaults applied when the configuration file leaves a key out.
+const (
+	DefaultDisplayFormat = "%2s  5hr: %s 1w: %s"
+	DefaultTimeLayout    = "2006-01-02 15:04"
+	DefaultRemainingChar = "■"
+	DefaultUsedChar      = "□"
+)
+
+// Config is the whole configuration file.
 type Config struct {
-	Provider         string
-	Display          string
-	Interval         time.Duration
-	RemainingChar    string
-	UsedChar         string
-	Icon             string
-	Icons            map[string]string
-	CachePath        string
-	AuthPath         string
-	AgyPath          string
-	AgyGroup         string
-	OpencodeAPIKey   string
-	OpencodeAuthPath string
-	OpencodeEndpoint string
-	JSON             bool
-	Text             bool
-	TextFormat       string
-	Watch            bool
+	DefaultProvider string    `yaml:"default_provider"`
+	Format          string    `yaml:"format"`
+	Display         Display   `yaml:"display"`
+	Providers       Providers `yaml:"providers"`
 }
 
-func DefaultConfig() Config {
+// Display controls rendering for the ashell, text and detail formats. It does
+// not change the JSON payload's shape beyond selecting usage or remaining.
+type Display struct {
+	Mode   string `yaml:"mode"`
+	Chars  Chars  `yaml:"chars"`
+	Format string `yaml:"format"`
+	Time   string `yaml:"time"`
+}
+
+// Chars holds the progress bar glyphs.
+type Chars struct {
+	Remaining string `yaml:"remaining"`
+	Used      string `yaml:"used"`
+}
+
+// Providers holds one optional block per provider.
+type Providers struct {
+	OpenAI     *OpenAI     `yaml:"openai"`
+	Agy        *Agy        `yaml:"agy"`
+	OpenCodeGo *OpenCodeGo `yaml:"opencode-go"`
+}
+
+// Provider is the part of a provider block shared by all providers.
+type Provider struct {
+	// Enabled is nil when the key is absent, which means "the block exists, so
+	// use it". An explicit false keeps the block for reference but disables it.
+	Enabled *bool  `yaml:"enabled"`
+	Icon    string `yaml:"icon"`
+}
+
+// IsEnabled reports whether the provider should be selectable.
+func (p Provider) IsEnabled() bool { return p.Enabled == nil || *p.Enabled }
+
+// OpenAI reads a ChatGPT/Codex usage endpoint.
+type OpenAI struct {
+	Provider `yaml:",inline"`
+	Auth     string `yaml:"auth"`
+}
+
+// Agy shells out to the Antigravity binary.
+type Agy struct {
+	Provider `yaml:",inline"`
+	Exec     string `yaml:"exec"`
+	Group    string `yaml:"group"`
+}
+
+// OpenCodeGo reads the OpenCode Go usage endpoint.
+type OpenCodeGo struct {
+	Provider `yaml:",inline"`
+	Auth     string `yaml:"auth"`
+	Endpoint string `yaml:"endpoint"`
+}
+
+// Default returns the configuration used when no file is present.
+func Default() Config {
 	return Config{
-		Provider:         "openai",
-		Display:          "remaining",
-		Interval:         DefaultInterval,
-		RemainingChar:    "■",
-		UsedChar:         "□",
-		Icon:             "",
-		Icons:            nil,
-		CachePath:        DefaultCacheFile,
-		AuthPath:         DefaultAuthFile,
-		AgyPath:          DefaultAgyBin,
-		AgyGroup:         "",
-		OpencodeAPIKey:   "",
-		OpencodeAuthPath: "",
-		OpencodeEndpoint: DefaultOpencodeEndpoint,
-		JSON:             false,
-		Text:             false,
-		TextFormat:       "",
-		Watch:            false,
+		Format: FormatJSON,
+		Display: Display{
+			Mode:   ModeRemaining,
+			Chars:  Chars{Remaining: DefaultRemainingChar, Used: DefaultUsedChar},
+			Format: DefaultDisplayFormat,
+			Time:   DefaultTimeLayout,
+		},
 	}
 }
 
-func (c *Config) GetIcon(prov string) string {
-	if c.Icons != nil {
-		target := strings.ToLower(prov)
-		if ic, ok := c.Icons[target]; ok {
-			return ic
-		}
-		if target == "antigravity" {
-			if ic, ok := c.Icons["agy"]; ok {
-				return ic
-			}
-		}
-	}
-	return c.Icon
-}
-
-func LoadYAML(path string, cfg *Config) error {
-	resolved := cache.ExpandPath(path)
-	data, err := os.ReadFile(resolved)
+// Load reads path over cfg. A missing file leaves cfg untouched and returns an
+// error matching fs.ErrNotExist, so the caller decides whether that is fatal.
+func Load(path string, cfg *Config) error {
+	file, err := os.Open(path)
 	if err != nil {
 		return err
 	}
+	defer func() { _ = file.Close() }()
 
-	var yc YAMLConfig
-	if err := yaml.Unmarshal(data, &yc); err != nil {
-		return err
-	}
-
-	if yc.Provider != "" {
-		cfg.Provider = yc.Provider
-	}
-	if yc.Display != "" {
-		cfg.Display = yc.Display
-	}
-	if yc.Interval != "" {
-		if d, err := time.ParseDuration(yc.Interval); err == nil {
-			cfg.Interval = d
+	decoder := yaml.NewDecoder(file)
+	decoder.KnownFields(true)
+	if err := decoder.Decode(cfg); err != nil {
+		// An empty file decodes to io.EOF, which is not a configuration error.
+		if errors.Is(err, io.EOF) {
+			return nil
 		}
-	}
-	if yc.RemainingChar != "" {
-		cfg.RemainingChar = yc.RemainingChar
-	} else if yc.RemainingCharAlt != "" {
-		cfg.RemainingChar = yc.RemainingCharAlt
-	}
-	if yc.UsedChar != "" {
-		cfg.UsedChar = yc.UsedChar
-	} else if yc.UsedCharAlt != "" {
-		cfg.UsedChar = yc.UsedCharAlt
-	}
-	if yc.IconNode.Kind == yaml.ScalarNode {
-		cfg.Icon = yc.IconNode.Value
-		cfg.Icons = nil
-	} else if yc.IconNode.Kind == yaml.MappingNode {
-		var iconMap map[string]string
-		if err := yc.IconNode.Decode(&iconMap); err == nil {
-			cfg.Icons = iconMap
-		}
-	}
-	if yc.CachePath != "" {
-		cfg.CachePath = yc.CachePath
-	} else if yc.CachePathAlt != "" {
-		cfg.CachePath = yc.CachePathAlt
-	}
-	if yc.AuthPath != "" {
-		cfg.AuthPath = yc.AuthPath
-	} else if yc.AuthPathAlt != "" {
-		cfg.AuthPath = yc.AuthPathAlt
-	}
-	if yc.AgyPath != "" {
-		cfg.AgyPath = yc.AgyPath
-	} else if yc.AgyPathAlt != "" {
-		cfg.AgyPath = yc.AgyPathAlt
-	}
-	if yc.AgyGroup != "" {
-		cfg.AgyGroup = yc.AgyGroup
-	} else if yc.AgyGroupAlt != "" {
-		cfg.AgyGroup = yc.AgyGroupAlt
-	}
-	if yc.OpencodeAPIKey != "" {
-		cfg.OpencodeAPIKey = yc.OpencodeAPIKey
-	} else if yc.OpencodeAPIKeyAlt != "" {
-		cfg.OpencodeAPIKey = yc.OpencodeAPIKeyAlt
-	}
-	if yc.OpencodeAuthPath != "" {
-		cfg.OpencodeAuthPath = yc.OpencodeAuthPath
-	} else if yc.OpencodeAuthPathAlt != "" {
-		cfg.OpencodeAuthPath = yc.OpencodeAuthPathAlt
-	}
-	if yc.OpencodeEndpoint != "" {
-		cfg.OpencodeEndpoint = yc.OpencodeEndpoint
-	} else if yc.OpencodeEndpointAlt != "" {
-		cfg.OpencodeEndpoint = yc.OpencodeEndpointAlt
-	}
-	if yc.JSON {
-		cfg.JSON = yc.JSON
-	}
-	if yc.Text {
-		cfg.Text = yc.Text
-	}
-	if yc.TextFormat != "" {
-		cfg.TextFormat = yc.TextFormat
-	} else if yc.TextFormatAlt != "" {
-		cfg.TextFormat = yc.TextFormatAlt
-	}
-	if yc.Watch {
-		cfg.Watch = yc.Watch
+		return fmt.Errorf("%s: %w", path, err)
 	}
 	return nil
+}
+
+// ApplyFlags overlays the flags that survived the CLI cleanup. It relies on
+// every flag defaulting to its zero value: a non-empty value means the user
+// passed it.
+func (c *Config) ApplyFlags(provider, format string) {
+	if provider != "" {
+		c.DefaultProvider = provider
+	}
+	if format != "" {
+		c.Format = format
+	}
+}
+
+// Validate checks every field and derives default_provider when it is unset.
+// known lists the canonical provider names.
+func (c *Config) Validate(known []string, creds *resolver.Set) error {
+	var errs []error
+	add := func(err error) {
+		if err != nil {
+			errs = append(errs, err)
+		}
+	}
+
+	add(c.validateFormat())
+	add(c.validateDisplay())
+	add(c.validateProviders(creds))
+	add(c.resolveDefaultProvider(known))
+
+	return errors.Join(errs...)
+}
+
+func (c *Config) validateFormat() error {
+	switch c.Format {
+	case FormatJSON, FormatAshell, FormatText:
+		return nil
+	}
+	return fmt.Errorf("format: must be %s, %s or %s, got %q", FormatJSON, FormatAshell, FormatText, c.Format)
+}
+
+func (c *Config) validateDisplay() error {
+	var errs []error
+
+	if c.Display.Mode != ModeRemaining && c.Display.Mode != ModeUsed {
+		errs = append(errs, fmt.Errorf("display.mode: must be %s or %s, got %q", ModeRemaining, ModeUsed, c.Display.Mode))
+	}
+	if c.Display.Chars.Remaining == "" {
+		errs = append(errs, errors.New("display.chars.remaining: must not be empty"))
+	}
+	if c.Display.Chars.Used == "" {
+		errs = append(errs, errors.New("display.chars.used: must not be empty"))
+	}
+	if err := validateDisplayFormat(c.Display.Format); err != nil {
+		errs = append(errs, err)
+	}
+	if strings.TrimSpace(c.Display.Time) == "" {
+		errs = append(errs, errors.New("display.time: must not be empty"))
+	}
+	return errors.Join(errs...)
+}
+
+// validateDisplayFormat renders the template with the three arguments the
+// formats provide. Any verb mismatch makes fmt emit a "%!" marker, which covers
+// too few, too many, unknown and mistyped verbs in one check.
+func validateDisplayFormat(format string) error {
+	if strings.Contains(fmt.Sprintf(format, "", "", ""), "%!") {
+		return fmt.Errorf("display.format: wants exactly (icon, 5hr, 1w) as %%s verbs, got %q", format)
+	}
+	return nil
+}
+
+func (c *Config) validateProviders(creds *resolver.Set) error {
+	var errs []error
+
+	for _, block := range c.Providers.blocks() {
+		if block.Auth != "" {
+			if err := validateAuth(block.Name, block.Auth, creds); err != nil {
+				errs = append(errs, err)
+			}
+		}
+		if block.Exec != "" {
+			if err := pathx.ValidateExec(block.Exec); err != nil {
+				errs = append(errs, fmt.Errorf("providers.%s.exec: %w", block.Name, err))
+			}
+		}
+		if block.Endpoint != "" {
+			if err := validateEndpoint(block.Name, block.Endpoint); err != nil {
+				errs = append(errs, err)
+			}
+		}
+	}
+	return errors.Join(errs...)
+}
+
+func validateAuth(name, raw string, creds *resolver.Set) error {
+	ref, err := resolver.ParseRef(raw)
+	if err != nil {
+		return fmt.Errorf("providers.%s.auth: %w", name, err)
+	}
+	if err := creds.Validate(ref); err != nil {
+		return fmt.Errorf("providers.%s.auth: %w", name, err)
+	}
+	return nil
+}
+
+// validateEndpoint keeps the credential off cleartext transport. Plain HTTP is
+// accepted only for loopback hosts, which never leave the machine.
+func validateEndpoint(name, raw string) error {
+	parsed, err := url.Parse(raw)
+	if err != nil {
+		return fmt.Errorf("providers.%s.endpoint: %w", name, err)
+	}
+	if parsed.Hostname() == "" {
+		return fmt.Errorf("providers.%s.endpoint: missing host in %q", name, raw)
+	}
+	if parsed.User != nil {
+		return fmt.Errorf("providers.%s.endpoint: must not embed credentials", name)
+	}
+	switch parsed.Scheme {
+	case "https":
+		return nil
+	case "http":
+		if isLoopback(parsed.Hostname()) {
+			return nil
+		}
+		return fmt.Errorf("providers.%s.endpoint: http is allowed only for loopback hosts, got %q", name, raw)
+	}
+	return fmt.Errorf("providers.%s.endpoint: must use https, got %q", name, raw)
+}
+
+func isLoopback(host string) bool {
+	if strings.EqualFold(host, "localhost") {
+		return true
+	}
+	ip := net.ParseIP(host)
+	return ip != nil && ip.IsLoopback()
+}
+
+// resolveDefaultProvider derives default_provider from the enabled blocks when
+// the key is absent, and validates it when it is present.
+func (c *Config) resolveDefaultProvider(known []string) error {
+	enabled := c.EnabledProviders()
+
+	if c.DefaultProvider != "" {
+		if !contains(known, c.DefaultProvider) {
+			return fmt.Errorf("default_provider: %q is not a known provider (want %s)",
+				c.DefaultProvider, strings.Join(known, ", "))
+		}
+		if !contains(enabled, c.DefaultProvider) {
+			return fmt.Errorf("default_provider: %q is not enabled or has no providers.%s block",
+				c.DefaultProvider, c.DefaultProvider)
+		}
+		return nil
+	}
+
+	switch len(enabled) {
+	case 1:
+		c.DefaultProvider = enabled[0]
+		return nil
+	case 0:
+		return errors.New("default_provider: unset and no provider is enabled")
+	}
+	return fmt.Errorf("default_provider: unset and several providers are enabled (%s); set it explicitly",
+		strings.Join(enabled, ", "))
+}
+
+// EnabledProviders lists the providers with a block that is not disabled.
+func (c *Config) EnabledProviders() []string {
+	var names []string
+	for _, block := range c.Providers.blocks() {
+		if block.Enabled {
+			names = append(names, block.Name)
+		}
+	}
+	return names
+}
+
+// IconFor returns the configured glyph for name, or an empty string.
+func (c *Config) IconFor(name string) string {
+	for _, block := range c.Providers.blocks() {
+		if block.Name == name {
+			return block.Icon
+		}
+	}
+	return ""
+}
+
+// AuthFor returns the configured auth reference for name, or an empty string.
+func (c *Config) AuthFor(name string) string {
+	for _, block := range c.Providers.blocks() {
+		if block.Name == name {
+			return block.Auth
+		}
+	}
+	return ""
+}
+
+// blockInfo flattens the per-provider fields that validation and selection need.
+type blockInfo struct {
+	Name     string
+	Enabled  bool
+	Icon     string
+	Auth     string
+	Endpoint string
+	Exec     string
+}
+
+func (p Providers) blocks() []blockInfo {
+	blocks := make([]blockInfo, 0, 3)
+	if p.OpenAI != nil {
+		blocks = append(blocks, blockInfo{
+			Name: "openai", Enabled: p.OpenAI.IsEnabled(), Icon: p.OpenAI.Icon, Auth: p.OpenAI.Auth,
+		})
+	}
+	if p.Agy != nil {
+		blocks = append(blocks, blockInfo{
+			Name: "agy", Enabled: p.Agy.IsEnabled(), Icon: p.Agy.Icon, Exec: p.Agy.Exec,
+		})
+	}
+	if p.OpenCodeGo != nil {
+		blocks = append(blocks, blockInfo{
+			Name: "opencode-go", Enabled: p.OpenCodeGo.IsEnabled(), Icon: p.OpenCodeGo.Icon,
+			Auth: p.OpenCodeGo.Auth, Endpoint: p.OpenCodeGo.Endpoint,
+		})
+	}
+	return blocks
+}
+
+func contains(haystack []string, needle string) bool {
+	for _, item := range haystack {
+		if item == needle {
+			return true
+		}
+	}
+	return false
 }
