@@ -1,0 +1,284 @@
+package formatter
+
+import (
+	"encoding/json"
+	"strings"
+	"testing"
+
+	"agent-usage-check/internal/provider"
+)
+
+func marshal(t *testing.T, out JSONOutput) string {
+	t.Helper()
+	blob, err := json.Marshal(out)
+	if err != nil {
+		t.Fatalf("marshal: %v", err)
+	}
+	return string(blob)
+}
+
+func opencodeFixture() *provider.UsageStatus {
+	rolling := &provider.Window{RemainingPercent: intPtr(93)}
+	weekly := &provider.Window{RemainingPercent: intPtr(87)}
+	monthly := &provider.Window{RemainingPercent: intPtr(99)}
+	return &provider.UsageStatus{
+		Provider:  "opencode-go",
+		Primary:   rolling,
+		Secondary: weekly,
+		Groups: []provider.Group{{
+			Name:      "OpenCode Go",
+			Primary:   rolling,
+			Secondary: weekly,
+			Windows:   map[string]*provider.Window{"5h": rolling, "rolling": rolling, "1w": weekly, "weekly": weekly, "monthly": monthly},
+		}},
+	}
+}
+
+func agyFixture() *provider.UsageStatus {
+	return &provider.UsageStatus{
+		Provider: "agy",
+		Groups: []provider.Group{
+			{Name: "Gemini Models", Windows: map[string]*provider.Window{
+				"5h": {RemainingPercent: intPtr(100)},
+				"1w": {RemainingPercent: intPtr(1)},
+			}},
+			{Name: "Claude and GPT models", Windows: map[string]*provider.Window{
+				"5h": {RemainingPercent: intPtr(100)},
+				"1w": {RemainingPercent: intPtr(50)},
+			}},
+		},
+	}
+}
+
+func openaiFixture() *provider.UsageStatus {
+	return &provider.UsageStatus{
+		Provider:  "openai",
+		Primary:   &provider.Window{RemainingPercent: intPtr(63)},
+		Secondary: &provider.Window{RemainingPercent: intPtr(78)},
+	}
+}
+
+func TestNewJSONModeSelectsOneArray(t *testing.T) {
+	remaining := NewJSON("opencode-go", opencodeFixture(), provider.OK(), DisplayOptions{Mode: "remaining"})
+	if remaining.Remaining == nil || remaining.Usage != nil {
+		t.Errorf("remaining mode must fill only Remaining: %+v", remaining)
+	}
+	if got := marshal(t, remaining); !strings.Contains(got, `"remaining":[`) || strings.Contains(got, `"usage"`) {
+		t.Errorf("output = %s", got)
+	}
+
+	used := NewJSON("opencode-go", opencodeFixture(), provider.OK(), DisplayOptions{Mode: "used"})
+	if used.Usage == nil || used.Remaining != nil {
+		t.Errorf("used mode must fill only Usage: %+v", used)
+	}
+	if got := marshal(t, used); !strings.Contains(got, `"usage":[`) || strings.Contains(got, `"remaining"`) {
+		t.Errorf("output = %s", got)
+	}
+
+	// An unset or unknown mode falls back to remaining.
+	for _, mode := range []string{"", "bogus"} {
+		out := NewJSON("opencode-go", opencodeFixture(), provider.OK(), DisplayOptions{Mode: mode})
+		if out.Remaining == nil || out.Usage != nil {
+			t.Errorf("mode %q must fall back to remaining", mode)
+		}
+	}
+}
+
+func TestNewJSONPercentages(t *testing.T) {
+	out := NewJSON("opencode-go", opencodeFixture(), provider.OK(), DisplayOptions{Mode: "remaining"})
+	if len(out.Remaining) != 1 {
+		t.Fatalf("expected one group, got %d", len(out.Remaining))
+	}
+	want := Window{FiveH: intPtr(93), Weekly: intPtr(87), Monthly: intPtr(99)}
+	if !equalWindow(out.Remaining[0], want) {
+		t.Errorf("Remaining = %+v, want %+v", out.Remaining[0], want)
+	}
+
+	used := NewJSON("opencode-go", opencodeFixture(), provider.OK(), DisplayOptions{Mode: "used"})
+	wantUsed := Window{FiveH: intPtr(7), Weekly: intPtr(13), Monthly: intPtr(1)}
+	if !equalWindow(used.Usage[0], wantUsed) {
+		t.Errorf("Usage = %+v, want %+v", used.Usage[0], wantUsed)
+	}
+}
+
+func TestNewJSONAgyMultipleGroups(t *testing.T) {
+	out := NewJSON("agy", agyFixture(), provider.OK(), DisplayOptions{Mode: "remaining"})
+	if len(out.Remaining) != 2 {
+		t.Fatalf("expected two groups, got %d", len(out.Remaining))
+	}
+	if out.Remaining[0].Group != "Gemini Models" || out.Remaining[1].Group != "Claude and GPT models" {
+		t.Errorf("group names out of order: %+v", out.Remaining)
+	}
+	if *out.Remaining[0].Weekly != 1 || *out.Remaining[1].Weekly != 50 {
+		t.Errorf("weekly values wrong: %+v", out.Remaining)
+	}
+	if out.Remaining[0].Monthly != nil {
+		t.Error("agy must not report a monthly window")
+	}
+}
+
+func TestNewJSONOpenAISingleGroupDropsLabel(t *testing.T) {
+	out := NewJSON("openai", openaiFixture(), provider.OK(), DisplayOptions{Mode: "remaining"})
+	if len(out.Remaining) != 1 {
+		t.Fatalf("expected one group, got %d", len(out.Remaining))
+	}
+	if out.Remaining[0].Group != "" {
+		t.Errorf("unnamed group should omit the label, got %q", out.Remaining[0].Group)
+	}
+	if got := marshal(t, out); strings.Contains(got, `"group"`) {
+		t.Errorf("single group leaked a group key: %s", got)
+	}
+	if *out.Remaining[0].FiveH != 63 || *out.Remaining[0].Weekly != 78 {
+		t.Errorf("percentages wrong: %+v", out.Remaining[0])
+	}
+}
+
+func TestNewJSONFailureOmitsArrays(t *testing.T) {
+	status := provider.Status{Code: provider.StatusRateLimited, Details: "HTTP 429, retry after 42s"}
+	out := NewJSON("opencode-go", nil, status, DisplayOptions{Mode: "remaining"})
+
+	got := marshal(t, out)
+	for _, unwanted := range []string{`"usage"`, `"remaining"`, "null"} {
+		if strings.Contains(got, unwanted) {
+			t.Errorf("failure output must not contain %s: %s", unwanted, got)
+		}
+	}
+	for _, want := range []string{`"provider":"opencode-go"`, `"code":"RATE_LIMITED"`, `"details":"HTTP 429, retry after 42s"`} {
+		if !strings.Contains(got, want) {
+			t.Errorf("output %s missing %s", got, want)
+		}
+	}
+}
+
+func TestNewJSONSuccessWithoutWindowsOmitsArrays(t *testing.T) {
+	st := &provider.UsageStatus{Provider: "agy", Groups: []provider.Group{{Name: "empty"}}}
+	got := marshal(t, NewJSON("agy", st, provider.OK(), DisplayOptions{}))
+	if strings.Contains(got, `"usage"`) || strings.Contains(got, `"remaining"`) || strings.Contains(got, "null") {
+		t.Errorf("output = %s", got)
+	}
+	if !strings.Contains(got, `"status":{"code":"OK"}`) {
+		t.Errorf("status missing: %s", got)
+	}
+}
+
+func TestNewJSONStatusDetailsOmittedWhenEmpty(t *testing.T) {
+	got := marshal(t, NewJSON("agy", nil, provider.OK(), DisplayOptions{}))
+	if strings.Contains(got, "details") {
+		t.Errorf("empty details must be omitted: %s", got)
+	}
+	if !strings.Contains(got, `"status":{"code":"OK"}`) {
+		t.Errorf("status shape wrong: %s", got)
+	}
+}
+
+func TestNewJSONNormalisesZeroStatus(t *testing.T) {
+	out := NewJSON("agy", nil, provider.Status{}, DisplayOptions{})
+	if out.Status.Code != provider.StatusInternal {
+		t.Errorf("zero status code = %q, want INTERNAL", out.Status.Code)
+	}
+}
+
+func TestNewJSONSkipsEmptyGroups(t *testing.T) {
+	st := &provider.UsageStatus{
+		Provider: "agy",
+		Groups: []provider.Group{
+			{Name: "empty"},
+			{Name: "with data", Windows: map[string]*provider.Window{"5h": {RemainingPercent: intPtr(50)}}},
+		},
+	}
+	out := NewJSON("agy", st, provider.OK(), DisplayOptions{Mode: "remaining"})
+	if len(out.Remaining) != 1 || out.Remaining[0].Group != "with data" {
+		t.Errorf("empty groups were not skipped: %+v", out.Remaining)
+	}
+}
+
+// TestJSONNilSafety pins the encoding/json v1 pitfalls for every field shape.
+// v1's omitempty tests nil for pointers and zero-ness (length for slices) for
+// values, so the declaration of each field is what guarantees the shape:
+//
+//   - slices: omitempty, unselected stays nil -> the key disappears
+//   - *int:   omitempty, nil means "absent" but &0 is a real value (fully used)
+//   - string: omitempty, "" means "absent" and can never emit an empty string
+//
+// A *string for Group would add a failure mode: omitempty checks only nil, so a
+// pointer to "" would emit "group":"".
+func TestJSONNilSafety(t *testing.T) {
+	fullyUsed := &provider.UsageStatus{Primary: &provider.Window{RemainingPercent: intPtr(0)}}
+
+	cases := []struct {
+		name        string
+		provider    string
+		st          *provider.UsageStatus
+		status      provider.Status
+		mode        string
+		wantKey     string
+		wantGrouped bool
+	}{
+		{"openai remaining", "openai", openaiFixture(), provider.OK(), "remaining", `"remaining"`, false},
+		{"openai used", "openai", openaiFixture(), provider.OK(), "used", `"usage"`, false},
+		{"opencode-go remaining", "opencode-go", opencodeFixture(), provider.OK(), "remaining", `"remaining"`, false},
+		{"agy multiple groups", "agy", agyFixture(), provider.OK(), "remaining", `"remaining"`, true},
+		{"fully used window", "openai", fullyUsed, provider.OK(), "remaining", `"remaining"`, false},
+		{"fetch failure", "opencode-go", nil, provider.Status{Code: provider.StatusUnauthorized}, "remaining", "", false},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got := marshal(t, NewJSON(tc.provider, tc.st, tc.status, DisplayOptions{Mode: tc.mode}))
+
+			if strings.Contains(got, "null") {
+				t.Errorf("output must never contain null: %s", got)
+			}
+			if strings.Contains(got, `"group":""`) {
+				t.Errorf("an absent group must be omitted, not empty: %s", got)
+			}
+
+			hasUsage := strings.Contains(got, `"usage"`)
+			hasRemaining := strings.Contains(got, `"remaining"`)
+			if hasUsage && hasRemaining {
+				t.Errorf("both arrays present at once: %s", got)
+			}
+			switch tc.wantKey {
+			case `"usage"`:
+				if !hasUsage || hasRemaining {
+					t.Errorf("want only usage: %s", got)
+				}
+			case `"remaining"`:
+				if !hasRemaining || hasUsage {
+					t.Errorf("want only remaining: %s", got)
+				}
+			default:
+				if hasUsage || hasRemaining {
+					t.Errorf("want neither array: %s", got)
+				}
+			}
+
+			if grouped := strings.Contains(got, `"group"`); grouped != tc.wantGrouped {
+				t.Errorf("group presence = %v, want %v: %s", grouped, tc.wantGrouped, got)
+			}
+			if !strings.Contains(got, `"status":{"code":`) {
+				t.Errorf("status missing: %s", got)
+			}
+		})
+	}
+
+	// A 0% remaining window is meaningful and must survive omitempty.
+	got := marshal(t, NewJSON("openai", fullyUsed, provider.OK(), DisplayOptions{Mode: "remaining"}))
+	if !strings.Contains(got, `"remaining":[{"5h":0}]`) {
+		t.Errorf("a fully used window lost its zero: %s", got)
+	}
+}
+
+func equalWindow(a, b Window) bool {
+	return a.Group == b.Group &&
+		equalIntPtr(a.FiveH, b.FiveH) &&
+		equalIntPtr(a.Weekly, b.Weekly) &&
+		equalIntPtr(a.Monthly, b.Monthly)
+}
+
+func equalIntPtr(a, b *int) bool {
+	if a == nil || b == nil {
+		return a == b
+	}
+	return *a == *b
+}

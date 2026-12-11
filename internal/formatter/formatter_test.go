@@ -174,13 +174,13 @@ func TestAshellStatusCustomFormat(t *testing.T) {
 	}
 }
 
-func TestStatusJSON(t *testing.T) {
+func TestLegacyStatusJSON(t *testing.T) {
 	st := &provider.UsageStatus{
 		Provider:  "agy",
 		Primary:   &provider.Window{RemainingPercent: intPtr(97)},
 		Secondary: &provider.Window{RemainingPercent: intPtr(40)},
 	}
-	out := StatusJSON(st, nil, DisplayOptions{
+	out := legacyStatusJSON(st, nil, DisplayOptions{
 		Mode: "used",
 		Icon: "󰫣",
 		JSON: true,

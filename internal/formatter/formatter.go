@@ -40,7 +40,7 @@ type AshellOutput struct {
 	Alt  string `json:"alt"`
 }
 
-type JSONOutput struct {
+type legacyJSONOutput struct {
 	Name   string         `json:"name"`
 	Icon   string         `json:"icon"`
 	Usage  map[string]any `json:"usage"`
@@ -204,12 +204,12 @@ func AshellStatus(st *provider.UsageStatus, err error, options DisplayOptions) A
 	return output
 }
 
-func StatusJSON(st *provider.UsageStatus, err error, options DisplayOptions) JSONOutput {
+func legacyStatusJSON(st *provider.UsageStatus, err error, options DisplayOptions) legacyJSONOutput {
 	providerName := "openai"
 	if st != nil && st.Provider != "" {
 		providerName = st.Provider
 	}
-	out := JSONOutput{
+	out := legacyJSONOutput{
 		Name: providerName,
 		Icon: options.Icon,
 		Usage: map[string]any{
@@ -318,7 +318,7 @@ func groupMonthlyPercentage(g *provider.Group) (int, bool) {
 func WriteStatusJSON(path string, st *provider.UsageStatus, err error, options DisplayOptions) error {
 	var output any = AshellStatus(st, err, options)
 	if options.JSON {
-		output = StatusJSON(st, err, options)
+		output = legacyStatusJSON(st, err, options)
 	}
 	contents, jsonErr := json.Marshal(output)
 	if jsonErr != nil {
@@ -365,7 +365,7 @@ func EmitStatus(st *provider.UsageStatus, err error, options DisplayOptions, out
 		return
 	}
 	if options.JSON {
-		out := StatusJSON(st, err, options)
+		out := legacyStatusJSON(st, err, options)
 		_ = json.NewEncoder(os.Stdout).Encode(out)
 		return
 	}
