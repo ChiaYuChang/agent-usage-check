@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"strings"
 	"testing"
+	"time"
 
 	"agent-usage-check/internal/provider"
 )
@@ -281,4 +282,34 @@ func equalIntPtr(a, b *int) bool {
 		return a == b
 	}
 	return *a == *b
+}
+
+// TestNewJSONSkipsWindowsWithoutPercentages is the R3 regression: a window
+// object that carries no percentage must not become an empty row that claims a
+// successful fetch with no quota data.
+func TestNewJSONSkipsWindowsWithoutPercentages(t *testing.T) {
+	zeroReset := time.Duration(0)
+	st := &provider.UsageStatus{
+		Provider: "opencode-go",
+		Groups: []provider.Group{{
+			Name: "OpenCode Go",
+			Windows: map[string]*provider.Window{
+				"5h": {},
+				"1w": {ResetAfter: &zeroReset},
+			},
+		}},
+	}
+
+	out := NewJSON("opencode-go", st, provider.OK(), DisplayOptions{Mode: "remaining"})
+	if len(out.Remaining) != 0 {
+		t.Errorf("Remaining = %+v, want no rows", out.Remaining)
+	}
+
+	got := marshal(t, out)
+	if strings.Contains(got, `"remaining"`) {
+		t.Errorf("an empty window produced a row: %s", got)
+	}
+	if !strings.Contains(got, `"status":{"code":"OK"}`) {
+		t.Errorf("status missing: %s", got)
+	}
 }

@@ -201,21 +201,25 @@ func TestSetResolveContext(t *testing.T) {
 	}
 }
 
-func TestSetClonesResolverBytes(t *testing.T) {
+// TestSetResolveIsolatesEarlierResults checks that a resolver mutating its own
+// buffer cannot rewrite a value the caller already received.
+func TestSetResolveIsolatesEarlierResults(t *testing.T) {
 	set := NewSet()
 	shared := &fakeResolver{value: []byte("original")}
 	if err := set.Register("fake", shared); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := set.Resolve(t.Context(), Ref{Scheme: "fake", Target: "x"}); err != nil {
-		t.Fatal(err)
-	}
-	shared.value[0] = 'X'
-	got, err := set.Resolve(t.Context(), Ref{Scheme: "fake", Target: "x"})
+
+	first, err := set.Resolve(t.Context(), Ref{Scheme: "fake", Target: "x"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got.Raw() != "Xriginal" {
-		t.Fatalf("unexpected value %q", got.Raw())
+	if first.Raw() != "original" {
+		t.Fatalf("first result = %q", first.Raw())
+	}
+
+	shared.value[0] = 'X'
+	if first.Raw() != "original" {
+		t.Errorf("mutating the resolver buffer changed an earlier result to %q", first.Raw())
 	}
 }

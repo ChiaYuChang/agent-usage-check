@@ -372,3 +372,61 @@ func validConfig() Config {
 		},
 	}
 }
+
+// TestLoadRejectsSecondDocument is the R8 regression: KnownFields only guards
+// the first decode, so an appended document (with unknown keys, or malformed)
+// would otherwise be ignored without a diagnostic.
+func TestLoadRejectsSecondDocument(t *testing.T) {
+	cases := map[string]string{
+		"second document with unknown key": "format: json\n---\ndispay: nope\n",
+		"malformed second document":        "format: json\n---\n{broken\n",
+		"valid second document":            "format: json\n---\nformat: text\n",
+		"trailing scalar":                  "format: json\n---\njust a string\n",
+	}
+
+	for name, body := range cases {
+		cfg := Default()
+		if err := Load(writeConfig(t, body), &cfg); err == nil {
+			t.Errorf("%s: accepted trailing YAML content", name)
+		}
+	}
+}
+
+// TestDisplayFormatGrammar is the R7 regression. Checking rendered output for a
+// "%!" marker cannot see argument indexes, which consume arguments without a
+// diagnostic, and it rejects a legitimate literal "%%!".
+func TestDisplayFormatGrammar(t *testing.T) {
+	accepted := []string{
+		"%2s  5hr: %s 1w: %s",
+		"%s %s %s",
+		"%s %s %s literal %%!",
+		"%s%% %s %s",
+		"%.0s%s%s",
+		"%-2s %4s %s",
+	}
+	for _, format := range accepted {
+		if err := validateDisplayFormat(format); err != nil {
+			t.Errorf("validateDisplayFormat(%q) = %v, want nil", format, err)
+		}
+	}
+
+	rejected := []string{
+		"",
+		"%s %s",
+		"%s %s %s %s",
+		"static",
+		"%d %s %s",
+		"%z %s %s",
+		"%[3]s",
+		"%[3]s %[1]s %[2]s %[3]s",
+		"%v %q %x",
+		"%s %% %s",
+		"%s %s %",
+		"%*s %s %s",
+	}
+	for _, format := range rejected {
+		if err := validateDisplayFormat(format); err == nil {
+			t.Errorf("validateDisplayFormat(%q) = nil, want an error", format)
+		}
+	}
+}

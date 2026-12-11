@@ -70,7 +70,97 @@ func TestOpenAIFetchUsage(t *testing.T) {
 		t.Errorf("Secondary = (%d, %t), want (60, true)", rem1w, ok)
 	}
 
-	if len(st.Credits) != 1 || st.Credits[0].Status != "available" {
-		t.Errorf("unexpected credits: %+v", st.Credits)
+	if len(st.Credits) != 0 {
+		t.Errorf("FetchUsage must not fetch credits, got %+v", st.Credits)
 	}
+}
+
+// TestFetchUsageRequestsOnlyUsage is the R1 regression: the status contract says
+// one run performs one upstream call, and a credits failure must never discard
+// quota data that already arrived.
+func TestFetchUsageRequestsOnlyUsage(t *testing.T) {
+	var usageCalls, creditCalls int
+	mux := http.NewServeMux()
+	mux.HandleFunc("/usage", func(w http.ResponseWriter, r *http.Request) {
+		usageCalls++
+		w.Header().Set("Content-Type", "application/json")
+		w.Write([]byte(`{"rate_limit":{"primary_window":{"remaining_percent":85}}}`))
+	})
+	mux.HandleFunc("/credits", func(w http.ResponseWriter, r *http.Request) {
+		creditCalls++
+		http.Error(w, "denied", http.StatusForbidden)
+	})
+
+	server := httptest.NewServer(mux)
+	defer server.Close()
+
+	p := newTestProvider(t, server, "test-token")
+
+	st, err := p.FetchUsage(context.Background())
+	if err != nil {
+		t.Fatalf("FetchUsage failed: %v", err)
+	}
+	if usageCalls != 1 {
+		t.Errorf("usage calls = %d, want 1", usageCalls)
+	}
+	if creditCalls != 0 {
+		t.Errorf("credits calls = %d, want 0: a status fetch must not touch a second endpoint", creditCalls)
+	}
+	if got, ok := provider.Percentage(st.Primary); !ok || got != 85 {
+		t.Errorf("Primary = (%d, %t), want (85, true)", got, ok)
+	}
+}
+
+func TestFetchCreditsIsSeparateAndOptional(t *testing.T) {
+	mux := http.NewServeMux()
+	mux.HandleFunc("/usage", func(w http.ResponseWriter, r *http.Request) {
+		w.Write([]byte(`{"rate_limit":{"primary_window":{"remaining_percent":85}}}`))
+	})
+	mux.HandleFunc("/credits", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.Write([]byte(`{"credits":[{"status":"available","expires_at":"2026-08-30T00:00:00Z"}]}`))
+	})
+
+	server := httptest.NewServer(mux)
+	defer server.Close()
+
+	p := newTestProvider(t, server, "test-token")
+
+	credits, err := p.FetchCredits(context.Background())
+	if err != nil {
+		t.Fatalf("FetchCredits failed: %v", err)
+	}
+	if len(credits) != 1 || credits[0].Status != "available" {
+		t.Errorf("credits = %+v", credits)
+	}
+
+	// A failing credits endpoint must not affect the quota fetch.
+	server.Config.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/credits" {
+			http.Error(w, "denied", http.StatusForbidden)
+			return
+		}
+		w.Write([]byte(`{"rate_limit":{"primary_window":{"remaining_percent":85}}}`))
+	})
+	if _, err := p.FetchCredits(context.Background()); provider.StatusFrom(err).Code != provider.StatusForbidden {
+		t.Errorf("FetchCredits error = %v, want FORBIDDEN", err)
+	}
+	if _, err := p.FetchUsage(context.Background()); err != nil {
+		t.Errorf("FetchUsage broke after a credits failure: %v", err)
+	}
+}
+
+func newTestProvider(t *testing.T, server *httptest.Server, raw string) *Provider {
+	t.Helper()
+	token, err := provider.TokenOrJSON([]byte(raw), ParseToken)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p, err := New(Options{Token: token, HTTP: server.Client()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	p.usageEndpoint = server.URL + "/usage"
+	p.creditsEndpoint = server.URL + "/credits"
+	return p
 }

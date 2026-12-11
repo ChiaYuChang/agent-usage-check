@@ -17,6 +17,10 @@ var envKeyPattern = regexp.MustCompile(`^[A-Z_][A-Z0-9_]*$`)
 
 // specs pairs each declared Spec with the provider it must describe. Keeping the
 // pairing here makes a mismatch a test failure instead of a silent drift.
+//
+// The mapping from Spec.Name to a providers.<name> YAML key is guarded by
+// cmd/registry_test.go, which decodes real YAML; a hard-coded name set here
+// would stay green even if a yaml tag were renamed.
 func specs() map[provider.Spec]provider.Provider {
 	client := &http.Client{}
 	oai, err := openai.New(openai.Options{Token: "token", HTTP: client})
@@ -60,21 +64,5 @@ func TestSpecInvariants(t *testing.T) {
 		if got := impl.Name(); got != spec.Name {
 			t.Errorf("Spec.Name %q != Provider.Name() %q", spec.Name, got)
 		}
-	}
-}
-
-func TestSpecNamesMatchConfigYAMLKeys(t *testing.T) {
-	// The config package keys its providers block by these names. A tag typo
-	// would silently leave the block nil, so assert the mapping exists.
-	want := map[string]bool{"openai": true, "agy": true, "opencode-go": true}
-
-	for spec := range specs() {
-		if !want[spec.Name] {
-			t.Errorf("Spec.Name %q has no corresponding config key in this test", spec.Name)
-		}
-		delete(want, spec.Name)
-	}
-	for missing := range want {
-		t.Errorf("config key %q has no Spec", missing)
 	}
 }

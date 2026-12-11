@@ -2,6 +2,7 @@ package agy
 
 import (
 	"context"
+	"os"
 	"testing"
 	"time"
 
@@ -127,5 +128,31 @@ func TestParseBucket(t *testing.T) {
 	}
 	if win.ResetAfter == nil || *win.ResetAfter != 1*time.Hour {
 		t.Fatalf("ResetAfter = %v, want 1h", win.ResetAfter)
+	}
+}
+
+// TestFetchUsageClassifiesFailures is the R12 regression: the declared status
+// codes must actually be produced, otherwise a consumer cannot tell an
+// operational failure from an internal bug.
+func TestFetchUsageClassifiesFailures(t *testing.T) {
+	providerUnderTest, err := New(Options{Exec: "agy"})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	providerUnderTest.ExecCommand = func(context.Context, string, ...string) ([]byte, error) {
+		return nil, os.ErrNotExist
+	}
+	_, err = providerUnderTest.FetchUsage(t.Context())
+	if got := provider.StatusFrom(err).Code; got != provider.StatusExecFailed {
+		t.Errorf("exec failure = %q, want EXEC_FAILED (%v)", got, err)
+	}
+
+	providerUnderTest.ExecCommand = func(context.Context, string, ...string) ([]byte, error) {
+		return []byte("not json"), nil
+	}
+	_, err = providerUnderTest.FetchUsage(t.Context())
+	if got := provider.StatusFrom(err).Code; got != provider.StatusParseFailed {
+		t.Errorf("parse failure = %q, want PARSE_FAILED (%v)", got, err)
 	}
 }

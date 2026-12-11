@@ -130,6 +130,16 @@ func Load(path string, cfg *Config) error {
 		}
 		return fmt.Errorf("%s: %w", path, err)
 	}
+
+	// A second document would be silently ignored, including its unknown keys,
+	// which defeats the fail-fast promise of KnownFields.
+	var extra yaml.Node
+	switch err := decoder.Decode(&extra); {
+	case err == nil:
+		return fmt.Errorf("%s: only one YAML document is supported", path)
+	case !errors.Is(err, io.EOF):
+		return fmt.Errorf("%s: %w", path, err)
+	}
 	return nil
 }
 
@@ -192,12 +202,45 @@ func (c *Config) validateDisplay() error {
 	return errors.Join(errs...)
 }
 
-// validateDisplayFormat renders the template with the three arguments the
-// formats provide. Any verb mismatch makes fmt emit a "%!" marker, which covers
-// too few, too many, unknown and mistyped verbs in one check.
+// validateDisplayFormat parses the template instead of inspecting rendered
+// output. Rendering cannot distinguish a malformed template from a legitimate
+// literal "%%!", and argument indexes such as %[3]s consume the arguments
+// without producing any diagnostic.
+//
+// The accepted grammar is deliberately small: %% escapes, optional flags, width
+// and precision, and exactly three %s verbs for (icon, 5hr, 1w).
 func validateDisplayFormat(format string) error {
-	if strings.Contains(fmt.Sprintf(format, "", "", ""), "%!") {
-		return fmt.Errorf("display.format: wants exactly (icon, 5hr, 1w) as %%s verbs, got %q", format)
+	verbs := 0
+
+	for i := 0; i < len(format); i++ {
+		if format[i] != '%' {
+			continue
+		}
+		i++
+		if i >= len(format) {
+			return fmt.Errorf("display.format: trailing %%%% in %q", format)
+		}
+		if format[i] == '%' {
+			continue
+		}
+
+		for i < len(format) && strings.ContainsRune("+-# 0", rune(format[i])) {
+			i++
+		}
+		for i < len(format) && (format[i] == '.' || (format[i] >= '0' && format[i] <= '9')) {
+			i++
+		}
+		if i >= len(format) {
+			return fmt.Errorf("display.format: incomplete verb in %q", format)
+		}
+		if format[i] != 's' {
+			return fmt.Errorf("display.format: only %%s verbs are supported, found %%%c in %q", format[i], format)
+		}
+		verbs++
+	}
+
+	if verbs != 3 {
+		return fmt.Errorf("display.format: want exactly 3 %%s verbs (icon, 5hr, 1w), found %d in %q", verbs, format)
 	}
 	return nil
 }
@@ -259,6 +302,11 @@ func validateEndpoint(name, raw string) error {
 		return fmt.Errorf("providers.%s.endpoint: http is allowed only for loopback hosts, got %q", name, raw)
 	}
 	return fmt.Errorf("providers.%s.endpoint: must use https, got %q", name, raw)
+}
+
+// IsLoopbackHost reports whether host never leaves the machine.
+func IsLoopbackHost(host string) bool {
+	return isLoopback(host)
 }
 
 func isLoopback(host string) bool {

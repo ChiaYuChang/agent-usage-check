@@ -4,6 +4,7 @@ import (
 	"context"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"agent-usage-check/internal/provider"
@@ -97,5 +98,48 @@ func TestFetchUsageNoSubscription(t *testing.T) {
 	}
 	if _, err := p.FetchUsage(context.Background()); err == nil {
 		t.Fatal("expected error for 403, got nil")
+	}
+}
+
+func TestFetchUsageClassifiesFailures(t *testing.T) {
+	// Parse failure
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Write([]byte("not json"))
+	}))
+	defer server.Close()
+
+	p, err := New(Options{Token: "k", Endpoint: server.URL, HTTP: server.Client()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := p.FetchUsage(t.Context()); provider.StatusFrom(err).Code != provider.StatusParseFailed {
+		t.Errorf("parse failure = %v, want PARSE_FAILED", err)
+	}
+
+	// Transport failure
+	dead := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
+	deadURL := dead.URL
+	dead.Close()
+	p, err = New(Options{Token: "k", Endpoint: deadURL, HTTP: &http.Client{}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := p.FetchUsage(t.Context()); provider.StatusFrom(err).Code != provider.StatusNetworkError {
+		t.Errorf("transport failure = %v, want NETWORK_ERROR", err)
+	}
+
+	// HTTP failure carries the typed status
+	unauthorised := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusUnauthorized)
+		w.Write([]byte(`{"error":{"type":"authentication_error","message":"key expired"}}`))
+	}))
+	defer unauthorised.Close()
+	p, err = New(Options{Token: "k", Endpoint: unauthorised.URL, HTTP: unauthorised.Client()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = p.FetchUsage(t.Context())
+	if status := provider.StatusFrom(err); status.Code != provider.StatusUnauthorized || !strings.Contains(status.Details, "key expired") {
+		t.Errorf("401 = %+v, want UNAUTHORIZED with the upstream hint", status)
 	}
 }

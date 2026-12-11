@@ -99,16 +99,19 @@ func windowsOf(group provider.Group) (used, remaining Window, ok bool) {
 	weekly := windowFor(group, []string{"1w"}, group.Secondary)
 	monthly := windowFor(group, []string{"monthly", "1m"}, nil)
 
-	if fiveHour == nil && weekly == nil && monthly == nil {
-		return Window{}, Window{}, false
-	}
-
 	used = Window{Group: group.Name}
 	remaining = Window{Group: group.Name}
 
 	used.FiveH, remaining.FiveH = split(fiveHour)
 	used.Weekly, remaining.Weekly = split(weekly)
 	used.Monthly, remaining.Monthly = split(monthly)
+
+	// Decide on the projected percentages, not the source pointers: an upstream
+	// window object with no percentage would otherwise emit an empty row that
+	// claims success without carrying any quota data.
+	if used.FiveH == nil && used.Weekly == nil && used.Monthly == nil {
+		return Window{}, Window{}, false
+	}
 	return used, remaining, true
 }
 

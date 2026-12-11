@@ -48,6 +48,13 @@ type Provider interface {
 	FetchUsage(ctx context.Context) (*UsageStatus, error)
 }
 
+// CreditReporter is implemented by providers that expose reload tokens. It is
+// separate from Provider so that a normal status fetch never has to touch a
+// second endpoint, and so a credits failure can never discard quota data.
+type CreditReporter interface {
+	FetchCredits(ctx context.Context) ([]Credit, error)
+}
+
 // Percentage extracts the remaining percentage and boolean status from a Window.
 func Percentage(w *Window) (int, bool) {
 	if w == nil {

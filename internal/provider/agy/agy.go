@@ -122,12 +122,15 @@ func (p *Provider) FetchUsage(ctx context.Context) (*provider.UsageStatus, error
 
 	output, err := execFn(ctx, bin, "-p", "/usage", "-output-format", "json")
 	if err != nil {
-		return nil, fmt.Errorf("failed to execute %s: %w", bin, err)
+		return nil, &provider.Status{
+			Code:    provider.StatusExecFailed,
+			Details: fmt.Sprintf("failed to execute %s: %v", bin, err),
+		}
 	}
 
 	var resp agyResponse
 	if err := json.Unmarshal(output, &resp); err != nil {
-		return nil, fmt.Errorf("failed to parse agy output: %w", err)
+		return nil, &provider.Status{Code: provider.StatusParseFailed, Details: err.Error()}
 	}
 
 	now := time.Now()

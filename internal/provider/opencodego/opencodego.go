@@ -175,7 +175,7 @@ func (p *Provider) FetchUsage(ctx context.Context) (*provider.UsageStatus, error
 
 	resp, err := client.Do(req)
 	if err != nil {
-		return nil, err
+		return nil, &provider.Status{Code: provider.StatusNetworkError, Details: err.Error()}
 	}
 	defer func() { _ = resp.Body.Close() }()
 
@@ -185,7 +185,7 @@ func (p *Provider) FetchUsage(ctx context.Context) (*provider.UsageStatus, error
 
 	var usage usageResponse
 	if err := json.NewDecoder(resp.Body).Decode(&usage); err != nil {
-		return nil, fmt.Errorf("failed to parse opencode-go usage: %w", err)
+		return nil, &provider.Status{Code: provider.StatusParseFailed, Details: err.Error()}
 	}
 
 	now := time.Now()

@@ -1,8 +1,8 @@
 package provider
 
 import (
+	"encoding/json"
 	"errors"
-	"fmt"
 	"io"
 	"net/http"
 	"strings"
@@ -117,12 +117,37 @@ func TestStatusErrorSanitisesAndTruncatesDetail(t *testing.T) {
 	}
 }
 
+// countingReader records how many bytes were actually pulled from the body.
+type countingReader struct {
+	reader io.Reader
+	read   int
+}
+
+func (c *countingReader) Read(p []byte) (int, error) {
+	n, err := c.reader.Read(p)
+	c.read += n
+	return n, err
+}
+
 func TestStatusErrorBoundedRead(t *testing.T) {
-	// A body larger than the limit must not be read in full, and must not panic.
-	huge := `{"error":{"type":"upstream","message":"` + strings.Repeat("y", maxErrorBodyBytes*2) + `"}}`
-	got := StatusError(responseWithBody(http.StatusInternalServerError, huge))
+	body := strings.Repeat("y", maxErrorBodyBytes*4)
+	counter := &countingReader{reader: strings.NewReader(body)}
+
+	resp := &http.Response{
+		StatusCode: http.StatusInternalServerError,
+		Header:     make(http.Header),
+		Body:       io.NopCloser(counter),
+	}
+	got := StatusError(resp)
+
 	if got.Code != StatusUpstreamError {
 		t.Fatalf("Code = %q", got.Code)
+	}
+	if counter.read > maxErrorBodyBytes {
+		t.Errorf("read %d bytes, want at most %d: the bound is not enforced", counter.read, maxErrorBodyBytes)
+	}
+	if counter.read == 0 {
+		t.Error("read nothing, so the test cannot observe the bound")
 	}
 }
 
@@ -203,11 +228,22 @@ func TestStatusFrom(t *testing.T) {
 	}
 }
 
+// TestStatusJSONShape marshals the value. Formatting it with %+v would pass
+// even if the JSON field tag were wrong.
 func TestStatusJSONShape(t *testing.T) {
-	// The JSON contract: code is always present, details disappears when empty.
-	var sb strings.Builder
-	sb.WriteString(fmt.Sprintf("%+v", OK()))
-	if !strings.Contains(sb.String(), "OK") {
-		t.Fatal("OK() does not render its code")
+	blob, err := json.Marshal(OK())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(blob) != `{"code":"OK"}` {
+		t.Errorf("OK() marshals to %s, want {\"code\":\"OK\"}", blob)
+	}
+
+	blob, err = json.Marshal(Status{Code: StatusRateLimited, Details: "HTTP 429"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(blob) != `{"code":"RATE_LIMITED","details":"HTTP 429"}` {
+		t.Errorf("marshals to %s, want code and details", blob)
 	}
 }

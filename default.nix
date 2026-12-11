@@ -14,6 +14,16 @@ buildGoModule {
 
   subPackages = [ "cmd" ];
   ldflags = [ "-X main.version=${version}" ];
+
+  # subPackages also narrows the test list, so the default checkPhase would only
+  # run ./cmd. Test the whole module instead: the internal packages hold every
+  # interesting invariant.
+  checkPhase = ''
+    runHook preCheck
+    export GOFLAGS=''${GOFLAGS//-trimpath/}
+    buildGoDir test ./...
+    runHook postCheck
+  '';
   postInstall = ''
     mv $out/bin/cmd $out/bin/agent-usage-check
   '';

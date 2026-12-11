@@ -116,13 +116,16 @@ func getJSON(ctx context.Context, client *http.Client, endpoint, token string, d
 
 	response, err := client.Do(request)
 	if err != nil {
-		return err
+		return &provider.Status{Code: provider.StatusNetworkError, Details: err.Error()}
 	}
 	defer func() { _ = response.Body.Close() }()
 	if response.StatusCode < http.StatusOK || response.StatusCode >= http.StatusMultipleChoices {
 		return provider.StatusError(response)
 	}
-	return json.NewDecoder(response.Body).Decode(destination)
+	if err := json.NewDecoder(response.Body).Decode(destination); err != nil {
+		return &provider.Status{Code: provider.StatusParseFailed, Details: err.Error()}
+	}
+	return nil
 }
 
 func creditsFrom(response creditsResponse) []creditItem {
@@ -159,10 +162,6 @@ func (p *Provider) FetchUsage(ctx context.Context) (*provider.UsageStatus, error
 		client = &http.Client{Timeout: 15 * time.Second}
 	}
 
-	creditsEp := p.creditsEndpoint
-	if creditsEp == "" {
-		creditsEp = DefaultCreditsEndpoint
-	}
 	usageEp := p.usageEndpoint
 	if usageEp == "" {
 		usageEp = DefaultUsageEndpoint
@@ -170,10 +169,6 @@ func (p *Provider) FetchUsage(ctx context.Context) (*provider.UsageStatus, error
 
 	var usage usageResponse
 	if err := getJSON(ctx, client, usageEp, token, &usage); err != nil {
-		return nil, err
-	}
-	var credits creditsResponse
-	if err := getJSON(ctx, client, creditsEp, token, &credits); err != nil {
 		return nil, err
 	}
 
@@ -188,23 +183,6 @@ func (p *Provider) FetchUsage(ctx context.Context) (*provider.UsageStatus, error
 
 	primaryWin := convertWindow(primaryResp)
 	secondaryWin := convertWindow(secondaryResp)
-
-	creditItems := creditsFrom(credits)
-	var standardCredits []provider.Credit
-	for _, c := range creditItems {
-		var exp time.Time
-		if c.ExpiresAt != "" {
-			if t, err := time.Parse(time.RFC3339Nano, c.ExpiresAt); err == nil {
-				exp = t
-			} else if t, err := time.Parse(time.RFC3339, c.ExpiresAt); err == nil {
-				exp = t
-			}
-		}
-		standardCredits = append(standardCredits, provider.Credit{
-			Status:    c.Status,
-			ExpiresAt: exp,
-		})
-	}
 
 	group := provider.Group{
 		Name:      "OpenAI (Codex)",
@@ -224,6 +202,35 @@ func (p *Provider) FetchUsage(ctx context.Context) (*provider.UsageStatus, error
 		Groups:    []provider.Group{group},
 		Primary:   primaryWin,
 		Secondary: secondaryWin,
-		Credits:   standardCredits,
 	}, nil
+}
+
+// FetchCredits reads the reload-token endpoint. It is a separate call so a
+// normal status fetch stays at one request, and a credits failure can never
+// discard quota data that already arrived.
+func (p *Provider) FetchCredits(ctx context.Context) ([]provider.Credit, error) {
+	endpoint := p.creditsEndpoint
+	if endpoint == "" {
+		endpoint = DefaultCreditsEndpoint
+	}
+
+	var response creditsResponse
+	if err := getJSON(ctx, p.client, endpoint, p.token.Raw(), &response); err != nil {
+		return nil, err
+	}
+
+	items := creditsFrom(response)
+	credits := make([]provider.Credit, 0, len(items))
+	for _, item := range items {
+		var expires time.Time
+		if item.ExpiresAt != "" {
+			if parsed, err := time.Parse(time.RFC3339Nano, item.ExpiresAt); err == nil {
+				expires = parsed
+			} else if parsed, err := time.Parse(time.RFC3339, item.ExpiresAt); err == nil {
+				expires = parsed
+			}
+		}
+		credits = append(credits, provider.Credit{Status: item.Status, ExpiresAt: expires})
+	}
+	return credits, nil
 }

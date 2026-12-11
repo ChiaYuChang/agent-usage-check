@@ -86,8 +86,8 @@ schedule has no effect; the status bar's own interval is the schedule.
 ### From source
 
 ```bash
-go build ./cmd
-./cmd --provider agy
+go build -o agent-usage-check ./cmd
+./agent-usage-check --provider agy
 ```
 
 `go.mod` requires Go 1.27.
@@ -219,7 +219,9 @@ status stays `OK`.
 {"text":"    5hr: 100% 1w:   1%","alt":"available"}
 ```
 
-`alt` is `available`, `exhausted` or `error` — ready for a status bar's CSS class.
+`alt` is `available`, `exhausted` or `error`. It is Ashell's state field; Waybar
+reads `text` from the same payload and styles through its own `class`, which this
+tool does not emit.
 
 ### `format: text`
 
@@ -234,7 +236,9 @@ verbs for (icon, 5hr, 1w), which is checked at startup.
 ### `--details`
 
 A multi-line report with progress bars, reset countdowns and, for `openai`,
-reload-token expiry.
+reload-token expiry. Reload tokens live behind a second endpoint, so `--details`
+on `openai` performs one extra request; a failure there only omits the token
+section.
 
 ## CLI
 
@@ -250,7 +254,7 @@ reload-token expiry.
 
 | Guarantee | Detail |
 | --- | --- |
-| One run, one upstream call | There is no cache, so each invocation performs one fetch. A status bar calling this every 5 seconds will perform 17 280 fetches a day: set the bar's interval to 60 s or more, ideally 900 s. |
+| One run, one upstream call | There is no cache, so each invocation performs one fetch. A status bar calling this every 5 seconds will perform 17 280 fetches a day: set the bar's interval to 60 s or more, ideally 900 s. The single exception is `--details` on `openai`, which makes one additional request for reload tokens; if that request fails the quota report is still printed, only the token section disappears. |
 | `stdout` is always valid | Even a failed fetch produces parseable output in the selected format. |
 | `stderr` carries the reason | Written once. |
 | Exit code | `0` on success, `1` on a fetch or configuration failure, `2` on a usage error. |
@@ -268,11 +272,12 @@ All times are rendered in the local time zone.
 
 ## Status bar examples
 
-Waybar polls the command, so no `--watch` flag is needed:
+Waybar polls the command, so no `--watch` flag is needed. Use `--format ashell`:
+the default `json` mode has no `text` field, so Waybar would render nothing.
 
 ```jsonc
 "custom/usage": {
-  "exec": "agent-usage-check",
+  "exec": "agent-usage-check --format ashell",
   "interval": 900,          // >= 60, 900 recommended
   "return-type": "json",
   "format": "{}",
@@ -280,7 +285,7 @@ Waybar polls the command, so no `--watch` flag is needed:
 }
 ```
 
-For Ashell use `format = "ashell"` (the default is `json`).
+Ashell consumes the same payload through its state field.
 
 ## Development
 

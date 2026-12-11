@@ -8,6 +8,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"io"
 	"io/fs"
 	"net/http"
 	"os"
@@ -82,7 +83,7 @@ func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
-	if err := run(ctx, opts); err != nil {
+	if err := run(ctx, opts, os.Stdout, os.Stderr); err != nil {
 		// Fetch failures have already been reported on stderr by the emitter.
 		if !errors.Is(err, formatter.ErrReported) {
 			fmt.Fprintln(os.Stderr, "agent-usage-check:", err)
@@ -91,7 +92,7 @@ func main() {
 	}
 }
 
-func run(ctx context.Context, opts options) error {
+func run(ctx context.Context, opts options, stdout, stderr io.Writer) error {
 	path, err := resolveConfigPath(opts.configPath)
 	if err != nil {
 		return err
@@ -108,7 +109,7 @@ func run(ctx context.Context, opts options) error {
 	}
 	cfg.ApplyFlags(opts.provider, opts.format)
 
-	client := &http.Client{Timeout: 15 * time.Second}
+	client := newHTTPClient()
 	if err := cfg.Validate(specNames(client), creds); err != nil {
 		return err
 	}
@@ -117,19 +118,6 @@ func run(ctx context.Context, opts options) error {
 	if !ok {
 		return fmt.Errorf("unknown provider %q", cfg.DefaultProvider)
 	}
-
-	credential, err := resolveCredential(ctx, &cfg, spec, creds)
-	if err != nil {
-		return err
-	}
-
-	impl, err := build(client, spec, &cfg, credential)
-	if err != nil {
-		return err
-	}
-
-	usage, fetchErr := impl.FetchUsage(ctx)
-	status := provider.StatusFrom(fetchErr)
 
 	display := formatter.DisplayOptions{
 		Format:        formatter.Format(cfg.Format),
@@ -141,16 +129,42 @@ func run(ctx context.Context, opts options) error {
 		TimeLayout:    cfg.Display.Time,
 	}
 
+	// Credential and constructor problems are configuration errors, not parse
+	// errors: the output format is already known and valid, so they still produce
+	// a machine-readable document on stdout.
+	credential, err := resolveCredential(ctx, &cfg, spec, creds)
+	if err != nil {
+		return emitFailure(stdout, stderr, spec.Name, display, asConfigError(err))
+	}
+
+	impl, err := build(client, spec, &cfg, credential)
+	if err != nil {
+		return emitFailure(stdout, stderr, spec.Name, display, &provider.Status{
+			Code: provider.StatusConfigError, Details: err.Error(),
+		})
+	}
+
+	usage, fetchErr := impl.FetchUsage(ctx)
+	status := provider.StatusFrom(fetchErr)
+
 	if opts.details {
 		if !status.IsOK() {
-			fmt.Fprintf(os.Stderr, "agent-usage-check: %s\n", status.Error())
+			fmt.Fprintf(stderr, "agent-usage-check: %s\n", status.Error())
 			return formatter.ErrReported
 		}
-		fmt.Print(formatter.Report(usage, time.Now(), display))
+		// Reload tokens live behind a second endpoint and only the detail report
+		// shows them. A failure here must not hide the quota data we already have,
+		// so it only removes the token section.
+		if reporter, ok := impl.(provider.CreditReporter); ok {
+			if credits, creditErr := reporter.FetchCredits(ctx); creditErr == nil {
+				usage.Credits = credits
+			}
+		}
+		fmt.Fprint(stdout, formatter.Report(usage, time.Now(), display))
 		return nil
 	}
 
-	return formatter.Emit(os.Stdout, os.Stderr, spec.Name, usage, status, display)
+	return formatter.Emit(stdout, stderr, spec.Name, usage, status, display)
 }
 
 // resolveConfigPath picks the configuration file: an explicit absolute --config
@@ -183,6 +197,52 @@ func loadConfig(path string, cfg *config.Config, required bool) error {
 		return nil
 	}
 	return err
+}
+
+// asConfigError classifies a startup failure as CONFIG_ERROR. The resolver and
+// filesystem report plain errors, which StatusFrom would otherwise label
+// INTERNAL: an unreadable credential file is a configuration problem, not a bug.
+func asConfigError(err error) error {
+	if status := provider.StatusFrom(err); status.Code != provider.StatusInternal {
+		return status
+	}
+	return &provider.Status{Code: provider.StatusConfigError, Details: err.Error()}
+}
+
+// emitFailure renders a configuration failure with the selected format so a
+// consumer keeps receiving parseable output, then reports it once.
+func emitFailure(stdout, stderr io.Writer, name string, display formatter.DisplayOptions, err error) error {
+	if emitErr := formatter.Emit(stdout, stderr, name, nil, provider.StatusFrom(err), display); emitErr != nil {
+		return emitErr
+	}
+	return formatter.ErrReported
+}
+
+// newHTTPClient returns the client used for every provider call. Redirects are
+// re-validated because the configured endpoint's own policy cannot cover where a
+// server chooses to send us next: a same-host HTTPS to HTTP redirect would
+// otherwise put the bearer token on cleartext transport.
+func newHTTPClient() *http.Client {
+	return &http.Client{
+		Timeout: 15 * time.Second,
+		CheckRedirect: func(req *http.Request, via []*http.Request) error {
+			if len(via) >= 5 {
+				return errors.New("stopped after 5 redirects")
+			}
+			origin := via[0].URL
+			target := req.URL
+			if target.Host != origin.Host {
+				return fmt.Errorf("refusing cross-host redirect to %s", target.Host)
+			}
+			if target.Scheme != "https" && !(target.Scheme == "http" && config.IsLoopbackHost(target.Hostname())) {
+				return fmt.Errorf("refusing redirect to %s", target.Scheme)
+			}
+			if target.User != nil {
+				return errors.New("refusing redirect that adds credentials")
+			}
+			return nil
+		},
+	}
 }
 
 // newCredentialSet registers the supported auth:// schemes. Env names are never
