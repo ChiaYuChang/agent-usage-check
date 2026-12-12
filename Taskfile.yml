@@ -1,8 +1,8 @@
 # Task runner for the flows documented in README.md and AGENTS.md.
 #
 # `task --list` shows everything. `task check` is what CI runs, locally; `task gate`
-# adds the Nix package. Nothing here pushes: the release tasks print the next command
-# because pushing is a decision, not a step.
+# adds the Nix package. Only the release tasks touch the remote: `task release` runs the
+# whole flow, and each step it chains stays runnable on its own.
 version: '3'
 
 vars:
@@ -153,29 +153,34 @@ tasks:
 
   # ---------------------------------------------------------------- releasing
 
-  release:bump:
-    desc: Write cmd/VERSION and run the gate; leaves the file if the gate fails
+  release:status:
+    desc: Show where the commit sits in the release flow (local refs only)
+    silent: true
     cmds:
       - |
         set -eu
+        rev='{{.REV}}'
         version='{{.VERSION}}'
-        if ! printf '%s' "$version" | grep -Eqx '[0-9]+\.[0-9]+\.[0-9]+'; then
-          echo "VERSION must be MAJOR.MINOR.PATCH, got '$version'" >&2
-          exit 1
+        main_rev="$(git rev-parse refs/heads/main)"
+        echo "VERSION   ${version}"
+        echo "commit    $(git rev-parse --short "${rev}")  $(jj log -r "$rev" --no-graph -T 'description.first_line()')"
+        if [ "$main_rev" = "$rev" ]; then
+          echo "main      = commit"
+        else
+          echo "main      $(git rev-parse --short "$main_rev")  (not the commit)"
         fi
-        printf '%s\n' "$version" > cmd/VERSION
-        echo "cmd/VERSION is now $(cat cmd/VERSION)"
-      - task: gate
-      - |
-        echo "Next, in this order:"
-        echo "  jj commit -m 'release!: {{.VERSION}}'"
-        echo "  jj bookmark set main -r @-        # main must BE the released commit"
-        echo "  jj git push --remote origin --bookmark main"
-        echo "  # wait for every CI job to pass on that commit"
-        echo "  task release:tag"
+        if git rev-parse -q --verify "refs/tags/v${version}" >/dev/null; then
+          echo "tag       local v${version} exists"
+        else
+          echo "tag       no local v${version}"
+        fi
+        echo "next      $( [ "$main_rev" = "$rev" ] && echo 'task release' || echo 'jj bookmark set main -r @-')"
 
-  release:tag:
-    desc: Tag the reviewed commit; refuses unless the tree, version and main agree
+  release:preflight:
+    desc: Fail unless this commit can be released
+    # `task release` and `task release:tag` both need this; run it once per invocation.
+    run: once
+    silent: true
     cmds:
       - |
         set -eu
@@ -189,15 +194,15 @@ tasks:
         # unambiguously the commit that was reviewed.
         state="$(jj log -r @ --no-graph -T 'if(empty, "empty", "dirty")')"
         if [ "$state" != "empty" ]; then
-          echo "the working copy has changes; commit them before tagging" >&2
+          echo "the working copy has changes; commit them before releasing" >&2
           exit 1
         fi
         parents="$(jj log -r '@-' --no-graph -T 'commit_id ++ "\n"' | wc -l | tr -d ' ')"
         if [ "$parents" != "1" ]; then
-          echo "@- has $parents parents; refusing to guess which commit to tag" >&2
+          echo "@- has $parents parents; refusing to guess which commit to release" >&2
           exit 1
         fi
-        rev="$(jj log -r '@-' --no-graph -T 'commit_id')"
+        rev='{{.REV}}'
 
         # The version that matters is the one in the tagged tree, not in the working
         # copy: those can differ and the tag is immutable.
@@ -221,8 +226,130 @@ tasks:
           exit 1
         fi
 
+  release:push-main:
+    silent: true
+    desc: Push main when the remote does not have this commit yet
+    cmds:
+      - |
+        set -eu
+        rev='{{.REV}}'
+        # A refused key must not look like "the remote has nothing": the exit status of
+        # a pipeline is the status of cut, which always succeeds.
+        if ! listing="$(git ls-remote origin refs/heads/main)"; then
+          echo "cannot read origin; unlock the SSH key and retry" >&2
+          exit 1
+        fi
+        if [ "$(printf '%s' "$listing" | cut -f1)" = "$rev" ]; then
+          echo "origin/main is already $(git rev-parse --short "$rev")"
+          exit 0
+        fi
+        jj git push --remote origin --bookmark main
+
+  release:wait-ci:
+    silent: true
+    desc: Wait for the CI run of this commit and fail unless every job passed
+    cmds:
+      - |
+        set -eu
+        rev='{{.REV}}'
+        command -v gh >/dev/null 2>&1 || {
+          echo "gh is required to wait for CI" >&2
+          exit 1
+        }
+
+        # GitHub creates the run a moment after the push, so poll before watching.
+        run_id=''
+        for _ in $(seq 1 30); do
+          run_id="$(gh run list --workflow CI --commit "$rev" --limit 1 \
+            --json databaseId --jq '.[0].databaseId // empty')"
+          [ -n "$run_id" ] && break
+          sleep 10
+        done
+        if [ -z "$run_id" ]; then
+          echo "no CI run appeared for ${rev} in five minutes" >&2
+          exit 1
+        fi
+
+        echo "watching CI run ${run_id}"
+        if ! gh run watch "$run_id" --exit-status; then
+          echo "the CI run for ${rev} did not pass; not tagging" >&2
+          exit 1
+        fi
+
+        # --exit-status covers the run, but name the jobs so a skipped job is visible.
+        gh run view "$run_id" --json jobs \
+          --jq '.jobs[] | "\(.name): \(.conclusion // .status)"'
+        failed="$(gh run view "$run_id" --json jobs \
+          --jq '[.jobs[] | select(.conclusion != "success")] | length')"
+        if [ "$failed" != "0" ]; then
+          echo "${failed} CI job(s) did not succeed; not tagging" >&2
+          exit 1
+        fi
+
+  release:tag:
+    silent: true
+    desc: Create the annotated tag on the reviewed commit
+    cmds:
+      - task: release:preflight
+      - |
+        set -eu
+        version='{{.VERSION}}'
+        rev='{{.REV}}'
         git tag -a "v${version}" -m "agent-usage-check ${version}" "$rev"
         echo "tagged v${version} at ${rev}: $(jj log -r "$rev" --no-graph -T 'description.first_line()')"
+
+  release:push-tag:
+    silent: true
+    desc: Push the tag, refusing to move one the remote already has
+    cmds:
       - |
-        echo "Push only once every CI job is green on that commit:"
-        echo "  git push origin refs/tags/v{{.VERSION}}:refs/tags/v{{.VERSION}}"
+        set -eu
+        version='{{.VERSION}}'
+        if ! git rev-parse -q --verify "refs/tags/v${version}" >/dev/null; then
+          echo "no local tag v${version}; run: task release:tag" >&2
+          exit 1
+        fi
+        # The tag may name any local tag, so hold it to the same invariant the release
+        # workflow enforces: the tree it points at must say this version.
+        tagged_version="$(git show "refs/tags/v${version}^{commit}:cmd/VERSION" | tr -d '[:space:]')"
+        if [ "$tagged_version" != "$version" ]; then
+          echo "v${version} points at a tree whose cmd/VERSION is '${tagged_version}'" >&2
+          exit 1
+        fi
+        if ! listing="$(git ls-remote origin "refs/tags/v${version}")"; then
+          echo "cannot read origin; unlock the SSH key and retry" >&2
+          exit 1
+        fi
+        if [ -n "$(printf '%s' "$listing" | cut -f1)" ]; then
+          echo "origin already has v${version}; a published tag is never moved" >&2
+          exit 1
+        fi
+        git push origin "refs/tags/v${version}:refs/tags/v${version}"
+
+  release:
+    desc: Push main, wait for CI on that commit, tag it, and push the tag
+    cmds:
+      - task: release:preflight
+      - task: release:push-main
+      - task: release:wait-ci
+      - task: release:tag
+      - task: release:push-tag
+
+  release:bump:
+    desc: Write cmd/VERSION and run the gate; leaves the file if the gate fails
+    cmds:
+      - |
+        set -eu
+        version='{{.VERSION}}'
+        if ! printf '%s' "$version" | grep -Eqx '[0-9]+\.[0-9]+\.[0-9]+'; then
+          echo "VERSION must be MAJOR.MINOR.PATCH, got '$version'" >&2
+          exit 1
+        fi
+        printf '%s\n' "$version" > cmd/VERSION
+        echo "cmd/VERSION is now $(cat cmd/VERSION)"
+      - task: gate
+      - |
+        echo "Next, in this order:"
+        echo "  jj commit -m 'release!: {{.VERSION}}'"
+        echo "  jj bookmark set main -r @-        # main must BE the released commit"
+        echo "  task release                      # push, wait for CI, tag, push tag"
