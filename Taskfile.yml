@@ -134,10 +134,10 @@ tasks:
       - echo "wrote /tmp/act-ev-push.json and /tmp/act-ev-tag.json (v{{.VERSION}})"
 
   act:test:
-    desc: Run the CI test job in the container image GitHub uses
+    desc: Run the shared Go checks in the container image GitHub uses
     deps: [act:events]
     cmds:
-      - act push -j test --pull=false -e /tmp/act-ev-push.json
+      - act push -j checks --pull=false -e /tmp/act-ev-push.json
 
   act:nix:
     desc: Run the CI Nix job; the container needs --privileged to let Nix sandbox

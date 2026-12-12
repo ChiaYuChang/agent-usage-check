@@ -748,13 +748,13 @@ value for ad-hoc builds.
 
 ### Verifying the workflows locally
 
-`act` runs the workflows in the same container image GitHub uses. Three of the four
-jobs work:
+`act` runs the workflows in the same container image GitHub uses. Three jobs work,
+including the shared checks that `checks.yml` provides for both workflows:
 
 ```bash
-act push -j test                                   # gofmt, tidy, tests, -race, vet
-act push -j nix --container-options --privileged   # nix build; see the note below
-act push -j build -e tag.json --artifact-server-path /tmp/act-artifacts
+task act:test                                      # the Go checks, via checks.yml
+task act:nix                                       # nix build; see the note below
+task act:release                                   # verify then the two archives
 ```
 
 `--container-options --privileged` is needed for the Nix job: a container cannot
