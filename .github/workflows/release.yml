@@ -40,9 +40,13 @@ jobs:
           go-version-file: go.mod
 
       - name: Validate release version
+        # The expression is passed as environment data. Interpolating it directly into
+        # the script would let a value such as v2.0.0$(cmd) run before it is checked.
+        env:
+          RELEASE_VERSION: ${{ github.event.inputs.version || github.ref_name }}
         run: |
           set -eu
-          VERSION="${{ github.event.inputs.version || github.ref_name }}"
+          VERSION="${RELEASE_VERSION}"
           case "${VERSION}" in
             v[0-9]*)
               ;;

@@ -19,12 +19,13 @@ plus `vendorHash`.
 Do not change these without an explicit request.
 
 - One run uses one provider and makes one upstream request. The only extra request
-  is `--details` on `openai`, which fetches reload credits.
+  is `format: human` on `openai`, which fetches reload credits.
 - No cache, no `--watch`, no `--once`, no `--output`: the status bar polls and
   output is piped.
-- A credential comes from `providers.<name>.auth` (`file://` or `text://`) or from
-  the provider's compile-time environment variable. There is no `env://` scheme and
-  env names are not configurable.
+- A credential comes from `providers.<name>.auth` (`file://` or `text://`), from the
+  provider's compile-time environment variable, or — for `openai` only — from
+  `$HOME/.codex/auth.json` when it exists. There is no `env://` scheme and env names
+  are not configurable.
 - User-supplied paths must be absolute. `~` is never expanded, and `.`/`..`
   segments are rejected before any path cleaning.
 - Formats: `json`, `simple`, `text`, `human` (default). `simple` is the

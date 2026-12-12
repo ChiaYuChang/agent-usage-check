@@ -3,23 +3,27 @@
 A config-first CLI and status bar tool for monitoring AI agent rate limits.
 
 It fetches usage from **OpenAI (ChatGPT / Codex)**, **Antigravity (`agy`)** and
-**OpenCode Go**, then prints either structured JSON, a `{"text","alt"}` pair for
-status bars, or a plain fixed-width line.
+**OpenCode Go**, then prints one of four shapes: a human report, a
+`{"text","alt"}` pair for a status bar, a plain fixed-width line, or structured
+JSON.
 
 Configuration is a YAML file. The command line only selects a config file, a
-provider, an output format and the detail report.
+provider and an output format. **The default is the human report**; a status bar
+must ask for `simple` and a script for `json`.
 
 ## Features
 
 - **Three providers** behind one interface: HTTP JSON and a shelled-out CLI.
-- **Config-first**: 14 YAML keys, 5 flags, 4 environment variables.
-- **No hidden guessing**: credentials come from an explicit `file://` or
-  `text://` reference, or from one documented environment variable per provider.
+- **Config-first**: 15 YAML keys, 4 flags, 4 environment variables.
+- **No hidden guessing**: a credential comes from an explicit `file://` or
+  `text://` reference, from one documented environment variable per provider, or —
+  for `openai` only — from the Codex CLI's own `$HOME/.codex/auth.json` when it
+  exists.
 - **Strict validation**: unknown YAML keys, relative paths, `..` segments,
   non-HTTPS endpoints and bad template verbs all fail at startup with a message
   naming the key.
-- **Honest failures**: `stdout` always carries valid output; the reason goes to
-  `stderr`; the exit code is non-zero.
+- **Honest failures**: the machine formats always put a document on `stdout`; the
+  reason goes to `stderr` once; the exit code is non-zero.
 - **First-class Nix**: flake package, overlay and a home-manager module.
 
 ## Install
@@ -46,7 +50,12 @@ As an overlay, so `pkgs.agent-usage-check` resolves:
 The module installs the package and writes
 `$XDG_CONFIG_HOME/agent-usage-check/config.yaml` from the `settings` attribute.
 
-#### Minimal: token from the environment
+#### Minimal: token from outside the store
+
+`home.sessionVariables` writes into Home Manager's generated
+`hm-session-vars.sh` **in the Nix store**, exactly like a literal in `settings`
+does. Putting the key in an environment variable through Home Manager is therefore
+not a way to keep it out of the world-readable store; it only moves it.
 
 ```nix
 {
@@ -59,31 +68,45 @@ The module installs the package and writes
     agent-usage-check.url = "github:ChiaYuChang/agent-usage-check";
   };
 
-  outputs = { home-manager, agent-usage-check, ... }: {
-    homeConfigurations."user" = home-manager.lib.homeManagerConfiguration {
-      modules = [
-        agent-usage-check.homeManagerModules.default
-        {
-          programs.agent-usage-check = {
-            enable = true;
-            settings = {
-              providers.opencode-go = { };
+  outputs = { self, nixpkgs, home-manager, agent-usage-check, ... }@inputs:
+    let
+      system = "x86_64-linux";
+      pkgs = nixpkgs.legacyPackages.${system};
+    in
+    {
+      homeConfigurations."user" = home-manager.lib.homeManagerConfiguration {
+        inherit pkgs;
+        modules = [
+          agent-usage-check.homeManagerModules.default
+          {
+            # Required by every standalone home-manager configuration; adjust them.
+            home = {
+              username = "user";
+              homeDirectory = "/home/user";
+              stateVersion = "26.05";
             };
-          };
 
-          # The provider reads this itself: providers.opencode-go.auth stays empty.
-          home.sessionVariables.OPENCODE_API_KEY = "…";
-        }
-      ];
+            programs.agent-usage-check = {
+              enable = true;
+              settings = {
+                providers.opencode-go = { };
+              };
+            };
+
+            # Do NOT put the key here: this lands in the Nix store. Export it from
+            # your shell, a systemd EnvironmentFile=, or use auth = "file://…".
+          }
+        ];
+      };
     };
-  };
 }
 ```
 
 #### Secrets from a file
 
-A credential written into `settings` lands in the Nix store, which is
-world-readable. Point `auth` at a file instead — `sops-nix`:
+Any literal credential reaches the Nix store, which is world-readable: in
+`settings`, and equally in `home.sessionVariables`. Point `auth` at a file outside
+the store instead — `sops-nix`:
 
 ```nix
 { config, ... }:
@@ -159,8 +182,10 @@ go build -o agent-usage-check ./cmd
 
 ## Runtime requirements
 
-The executable is a static Go binary: apart from the operating system it needs
-nothing. What each *provider* needs at run time is a different question.
+The executable has no runtime dependencies of its own beyond the operating system.
+The release archives are built with `CGO_ENABLED=0` and are fully static; a plain
+`go build` and the Nix package are dynamically linked against the system C library,
+which changes nothing about what each *provider* needs at run time.
 
 | provider | run-time requirement |
 | --- | --- |
@@ -378,7 +403,10 @@ A provider resolves its credential in this order:
    - `text://<token>` — use the payload verbatim. Convenient, but the token is
      then stored in the config file; prefer `file://` or the environment.
 2. The provider's conventional environment variable.
-3. An error listing both, together with what kind of credential is expected.
+3. For `openai` only: `$HOME/.codex/auth.json`, if it exists — the Codex CLI's own
+   file, so the token stays current across the refreshes that CLI performs.
+4. An error listing every source it tried, together with what kind of credential is
+   expected.
 
 | Provider | Environment variable | Credential |
 | --- | --- | --- |
@@ -408,8 +436,9 @@ OAuth access token — the long `eyJ…` string under `tokens.access_token` in
 
 **Default location: `$HOME/.codex/auth.json`.** When `providers.openai.auth` and
 `$OPENAI_ACCESS_TOKEN` are both unset, that file is used if it exists, and skipped
-silently if it does not. With no configuration at all, `openai` therefore works on
-a machine where the Codex CLI has signed in:
+silently if it does not. With no *credential* configuration at all — the provider
+block is still needed — `openai` therefore works on a machine where the Codex CLI
+has signed in:
 
 ```yaml
 providers:
@@ -468,10 +497,10 @@ both are absent when the fetch fails — `status.code` tells you which case it i
 
 ```jsonc
 // display.mode: remaining, with reset times
-{"provider":"opencode-go","icon":"󴃓","remaining":[{"5h":97,"1w":99,"monthly":100,"reset":{"5h":"2026-12-12T13:26:10Z","1w":"2026-12-14T00:00:00Z","monthly":"2027-01-10T09:42:56Z"}}],"status":{"code":"OK"}}
+{"provider":"opencode-go","icon":"󴃓","remaining":[{"5h":97,"1w":99,"1m":100,"reset":{"5h":"2026-12-12T13:26:10Z","1w":"2026-12-14T00:00:00Z","1m":"2027-01-10T09:42:56Z"}}],"status":{"code":"OK"}}
 
 // display.mode: used — the same reset block
-{"provider":"opencode-go","icon":"󴃓","usage":[{"5h":3,"1w":1,"monthly":0,"reset":{…}}],"status":{"code":"OK"}}
+{"provider":"opencode-go","icon":"󴃓","usage":[{"5h":3,"1w":1,"1m":0,"reset":{…}}],"status":{"code":"OK"}}
 
 // agy reports several groups, so each element carries a "group" label
 {"provider":"agy","icon":"󰫣","remaining":[{"group":"Gemini Models","5h":100,"1w":1,"reset":{"5h":"2026-12-12T17:33:58Z","1w":"2026-12-13T15:36:01Z"}},{"group":"Claude and GPT models","5h":100,"1w":50,"reset":{"1w":"2026-12-16T19:37:42Z"}}],"status":{"code":"OK"}}
@@ -502,7 +531,7 @@ status stays `OK`.
 
 | field | meaning |
 | --- | --- |
-| `5h`, `1w`, `monthly` | the window's percentage, according to `display.mode` |
+| `5h`, `1w`, `1m` | the window's percentage, according to `display.mode` |
 | `group` | which group, only when a provider reports several |
 | `reset` | when each window resets, RFC3339 UTC; omitted when unknown |
 
@@ -569,12 +598,11 @@ does not apply — the report always shows both remaining and used.
 
 | Guarantee | Detail |
 | --- | --- |
-| One run, one upstream call | There is no cache, so each invocation performs one fetch. A status bar calling this every 5 seconds will perform 17 280 fetches a day: set the bar's interval to 60 s or more, ideally 900 s. The only extra request is `format: human` on `openai`, which fetches reload tokens from a second endpoint; if that request fails the report is still printed and the token section is left out rather than reported as empty.
-
-Redirects are refused, not followed. A credential travels in an `Authorization` header and Go preserves that header on a same-host redirect, so validating only the configured endpoint cannot cover where a server sends us next. A redirect therefore surfaces as `NETWORK_ERROR`. |
+| One run, one upstream call | There is no cache, so each invocation performs one fetch. A status bar calling this every 5 seconds will perform 17 280 fetches a day: set the bar's interval to 60 s or more, ideally 900 s. The only extra request is `format: human` on `openai`, which fetches reload tokens from a second endpoint; if that request fails the report is still printed and the token section is left out rather than reported as empty. Redirects are refused, not followed — see below. |
 | `stdout` carries a document once the configuration is valid | A credential, construction or fetch failure still produces parseable output in the selected format, so a consumer can always parse stdout. Failures *before* that point — an unparsable configuration file, a rejected setting, a `default_provider` that names a missing block — exit 1 with an empty stdout and the reason on stderr, because the requested format itself may be what is invalid. The `human` format writes nothing to stdout on failure, since it has no machine-readable form. |
 | `stderr` carries the reason | Written exactly once per failure. |
 | Exit code | `0` on success, `1` on a fetch or configuration failure, `2` on a usage error. |
+| Redirects are refused | A credential travels in an `Authorization` header and Go preserves that header on a same-host redirect, so validating only the configured endpoint cannot cover where a server sends us next. A redirect surfaces as `NETWORK_ERROR`. |
 
 ## Environment variables
 

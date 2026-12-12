@@ -108,8 +108,8 @@ func TestReportOpencodeGo(t *testing.T) {
 	if !strings.Contains(report, "1w: 87% remaining, 13% used") {
 		t.Errorf("report missing 1w details:\n%s", report)
 	}
-	if !strings.Contains(report, "monthly: 99% remaining, 1% used") {
-		t.Errorf("report missing monthly details:\n%s", report)
+	if !strings.Contains(report, "1m: 99% remaining, 1% used") {
+		t.Errorf("report missing 1m details:\n%s", report)
 	}
 }
 
@@ -250,5 +250,20 @@ func TestReportHonoursTimeLayout(t *testing.T) {
 	got = Report(st, now, DisplayOptions{RemainingChar: "#", UsedChar: "-"})
 	if !strings.Contains(got, "Query time: 2026-08-01 12:34") {
 		t.Errorf("default layout wrong:\n%s", got)
+	}
+}
+
+// TestEmitRejectsUnknownFormat: an invalid Format must be an error, not a silent
+// fallback to another shape.
+func TestEmitRejectsUnknownFormat(t *testing.T) {
+	for _, format := range []Format{"", "ashell", "yaml"} {
+		var out, errOut bytes.Buffer
+		err := Emit(&out, &errOut, "openai", &provider.UsageStatus{}, provider.OK(), DisplayOptions{Format: format})
+		if err == nil {
+			t.Errorf("Emit(format=%q) = nil, want an error", format)
+		}
+		if out.Len() != 0 {
+			t.Errorf("Emit(format=%q) wrote %q", format, out.String())
+		}
 	}
 }

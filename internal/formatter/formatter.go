@@ -137,10 +137,10 @@ func Report(st *provider.UsageStatus, now time.Time, options DisplayOptions) str
 			output.WriteString("\n\n")
 		}
 		if w, ok := group.Windows["monthly"]; ok {
-			output.WriteString(WindowDetails("monthly", w, options))
+			output.WriteString(WindowDetails("1m", w, options))
 			output.WriteString("\n")
 		} else if w, ok := group.Windows["1m"]; ok {
-			output.WriteString(WindowDetails("monthly", w, options))
+			output.WriteString(WindowDetails("1m", w, options))
 			output.WriteString("\n")
 		}
 		return output.String()

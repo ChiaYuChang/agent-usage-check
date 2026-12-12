@@ -17,6 +17,7 @@ import (
 	"agent-usage-check/internal/formatter"
 	"agent-usage-check/internal/provider"
 	"agent-usage-check/internal/provider/openai"
+	"agent-usage-check/internal/secret"
 )
 
 func writeConfigFile(t *testing.T, body string) string {
@@ -478,5 +479,116 @@ func TestResolveCredentialMissingDefaultPathIsAnError(t *testing.T) {
 		if !strings.Contains(status.Details, want) {
 			t.Errorf("details = %q, missing %q", status.Details, want)
 		}
+	}
+}
+
+// matrixProvider is a provider that reports credits, used through the build seam so
+// run()'s format-to-request wiring is exercised end to end.
+type matrixProvider struct {
+	usageCalls   int
+	creditCalls  int
+	credits      []provider.Credit
+	creditsError error
+}
+
+func (m *matrixProvider) Name() string { return "openai" }
+
+func (m *matrixProvider) FetchUsage(context.Context) (*provider.UsageStatus, error) {
+	m.usageCalls++
+	return &provider.UsageStatus{
+		Provider:  "openai",
+		Primary:   &provider.Window{RemainingPercent: intPtrLocal(85)},
+		Secondary: &provider.Window{RemainingPercent: intPtrLocal(60)},
+	}, nil
+}
+
+func (m *matrixProvider) FetchCredits(context.Context) ([]provider.Credit, error) {
+	m.creditCalls++
+	if m.creditsError != nil {
+		return nil, m.creditsError
+	}
+	return m.credits, nil
+}
+
+// TestRunFormatCreditMatrix guards the production connection the refactor created:
+// one usage request for every format, and a credits request only for human.
+func TestRunFormatCreditMatrix(t *testing.T) {
+	cases := []struct {
+		format       string
+		wantCredits  int
+		wantInOutput []string
+		wantAbsent   []string
+	}{
+		{"human", 1, []string{"Reload Token", "#001", "5h: 85% remaining"}, nil},
+		{"json", 0, []string{`"provider":"openai"`}, []string{"Reload Token"}},
+		{"simple", 0, []string{`"text":`}, []string{"Reload Token"}},
+		{"text", 0, []string{"5hr:"}, []string{"Reload Token"}},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.format, func(t *testing.T) {
+			fake := &matrixProvider{credits: []provider.Credit{{
+				Status:    "available",
+				ExpiresAt: time.Now().Add(24 * time.Hour),
+			}}}
+
+			previous := buildProvider
+			buildProvider = func(*http.Client, provider.Spec, *config.Config, secret.Secret) (provider.Provider, error) {
+				return fake, nil
+			}
+			t.Cleanup(func() { buildProvider = previous })
+
+			path := writeConfigFile(t, "format: "+tc.format+"\nproviders:\n  openai:\n    auth: text://token\n")
+
+			var stdout, stderr bytes.Buffer
+			if err := run(t.Context(), options{configPath: path}, &stdout, &stderr); err != nil {
+				t.Fatalf("run() = %v (stderr %q)", err, stderr.String())
+			}
+
+			if fake.usageCalls != 1 {
+				t.Errorf("usage requests = %d, want 1", fake.usageCalls)
+			}
+			if fake.creditCalls != tc.wantCredits {
+				t.Errorf("credit requests = %d, want %d", fake.creditCalls, tc.wantCredits)
+			}
+			for _, want := range tc.wantInOutput {
+				if !strings.Contains(stdout.String(), want) {
+					t.Errorf("stdout missing %q:\n%s", want, stdout.String())
+				}
+			}
+			for _, unwanted := range tc.wantAbsent {
+				if strings.Contains(stdout.String(), unwanted) {
+					t.Errorf("stdout contains %q:\n%s", unwanted, stdout.String())
+				}
+			}
+		})
+	}
+}
+
+// TestRunHumanCreditsFailureKeepsUsage: a credits outage must not hide the report,
+// and must not claim that no tokens are available.
+func TestRunHumanCreditsFailureKeepsUsage(t *testing.T) {
+	fake := &matrixProvider{creditsError: errors.New("boom")}
+
+	previous := buildProvider
+	buildProvider = func(*http.Client, provider.Spec, *config.Config, secret.Secret) (provider.Provider, error) {
+		return fake, nil
+	}
+	t.Cleanup(func() { buildProvider = previous })
+
+	path := writeConfigFile(t, "format: human\nproviders:\n  openai:\n    auth: text://token\n")
+
+	var stdout, stderr bytes.Buffer
+	if err := run(t.Context(), options{configPath: path}, &stdout, &stderr); err != nil {
+		t.Fatalf("run() = %v", err)
+	}
+	if !strings.Contains(stdout.String(), "5h: 85% remaining") {
+		t.Errorf("a credits failure destroyed the report:\n%s", stdout.String())
+	}
+	if strings.Contains(stdout.String(), "Reload Token") {
+		t.Errorf("an unavailable endpoint must not read as an empty list:\n%s", stdout.String())
+	}
+	if fake.creditCalls != 1 {
+		t.Errorf("credit requests = %d, want 1", fake.creditCalls)
 	}
 }

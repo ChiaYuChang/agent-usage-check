@@ -16,8 +16,9 @@ type Window struct {
 	FiveH *int `json:"5h,omitempty"`
 	// Weekly is the weekly window.
 	Weekly *int `json:"1w,omitempty"`
-	// Monthly is the monthly window, used by opencode-go only.
-	Monthly *int `json:"monthly,omitempty"`
+	// Monthly is the monthly window, used by opencode-go only. It is keyed by its
+	// length like the others, so every window name follows one rule.
+	Monthly *int `json:"1m,omitempty"`
 	// Reset carries when each of those windows resets. It is omitted when the
 	// provider reports no reset time for the group.
 	Reset *Resets `json:"reset,omitempty"`
@@ -28,7 +29,7 @@ type Window struct {
 type Resets struct {
 	FiveH   *string `json:"5h,omitempty"`
 	Weekly  *string `json:"1w,omitempty"`
-	Monthly *string `json:"monthly,omitempty"`
+	Monthly *string `json:"1m,omitempty"`
 }
 
 func (r Resets) empty() bool { return r.FiveH == nil && r.Weekly == nil && r.Monthly == nil }

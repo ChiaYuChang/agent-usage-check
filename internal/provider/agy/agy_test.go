@@ -247,10 +247,14 @@ func TestTimeoutBoundsWallTime(t *testing.T) {
 		t.Fatalf("status = %+v, want the timeout message", status)
 	}
 
-	// Timeout plus WaitDelay plus slack: the point is that it is bounded at all.
-	limit := 200*time.Millisecond + execWaitDelay + time.Second
-	if elapsed > limit {
-		t.Errorf("took %s, want at most %s: the timeout is not bounding wall time", elapsed, limit)
+	// An absolute ceiling, not one derived from the production constant: growing the
+	// grace period is a policy change and must fail this test deliberately.
+	const ceiling = 4 * time.Second
+	if elapsed > ceiling {
+		t.Errorf("took %s, want at most %s: the timeout is not bounding wall time", elapsed, ceiling)
+	}
+	if execWaitDelay > 2*time.Second {
+		t.Errorf("execWaitDelay = %s; the wall-time ceiling above assumes at most 2s", execWaitDelay)
 	}
 }
 

@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"agent-usage-check/internal/provider"
 )
@@ -361,5 +362,31 @@ func TestAPIKeyRejected(t *testing.T) {
 		if _, err := New(Options{Token: parsed}); err != nil {
 			t.Errorf("New() rejected %q: %v", token, err)
 		}
+	}
+}
+
+// TestFetchUsageConvertsRelativeReset keeps the JSON reset projection fed: the
+// upstream reports reset_after_seconds, and only a converted ResetTime reaches it.
+func TestFetchUsageConvertsRelativeReset(t *testing.T) {
+	mux := http.NewServeMux()
+	mux.HandleFunc("/usage", func(w http.ResponseWriter, r *http.Request) {
+		w.Write([]byte(`{"rate_limit":{"primary_window":{"remaining_percent":85,"reset_after_seconds":3600}}}`))
+	})
+	server := httptest.NewServer(mux)
+	defer server.Close()
+
+	p := newTestProvider(t, server, "test-token")
+	before := time.Now()
+
+	st, err := p.FetchUsage(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if st.Primary == nil || st.Primary.ResetTime == nil {
+		t.Fatalf("no absolute reset time: %+v", st.Primary)
+	}
+	delta := st.Primary.ResetTime.Sub(before)
+	if delta < 59*time.Minute || delta > 62*time.Minute {
+		t.Errorf("ResetTime is %s away, want about an hour", delta)
 	}
 }

@@ -29,6 +29,14 @@ import (
 // errUsage marks a usage problem that parseFlags has already printed.
 var errUsage = errors.New("usage error")
 
+// Seams for tests. Production always uses the real collaborators; they are variables
+// only so a test can drive run() with a fake provider and check the wiring, which
+// helper-level tests cannot reach.
+var (
+	buildProvider = build
+	credentialSet = newCredentialSet
+)
+
 // options holds the flags that survived the move to a config-first design.
 type options struct {
 	configPath string
@@ -91,7 +99,7 @@ func run(ctx context.Context, opts options, stdout, stderr io.Writer) error {
 		return err
 	}
 
-	creds, err := newCredentialSet()
+	creds, err := credentialSet()
 	if err != nil {
 		return err
 	}
@@ -130,7 +138,7 @@ func run(ctx context.Context, opts options, stdout, stderr io.Writer) error {
 		return emitFailure(stdout, stderr, spec.Name, display, asConfigError(err))
 	}
 
-	impl, err := build(client, spec, &cfg, credential)
+	impl, err := buildProvider(client, spec, &cfg, credential)
 	if err != nil {
 		return emitFailure(stdout, stderr, spec.Name, display, &provider.Status{
 			Code: provider.StatusConfigError, Details: err.Error(),

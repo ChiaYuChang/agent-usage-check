@@ -205,7 +205,7 @@ func TestE2ESuccessAgainstLocalServer(t *testing.T) {
 		t.Fatalf("remaining = %v", document["remaining"])
 	}
 	window := remaining[0].(map[string]any)
-	for key, want := range map[string]float64{"5h": 88, "1w": 66, "monthly": 44} {
+	for key, want := range map[string]float64{"5h": 88, "1w": 66, "1m": 44} {
 		if window[key] != want {
 			t.Errorf("remaining[%q] = %v, want %v", key, window[key], want)
 		}
@@ -219,7 +219,7 @@ func TestE2ESuccessAgainstLocalServer(t *testing.T) {
 
 	// Reset times reach the JSON; they used to be dropped while the report showed them.
 	for _, want := range []string{
-		`"reset":{"5h":"2026-12-12T09:29:20Z","1w":"2026-12-14T00:00:00Z","monthly":"2027-01-10T09:42:56Z"}`,
+		`"reset":{"5h":"2026-12-12T09:29:20Z","1w":"2026-12-14T00:00:00Z","1m":"2027-01-10T09:42:56Z"}`,
 	} {
 		if !strings.Contains(stdout, want) {
 			t.Errorf("stdout is missing the reset block:\n%s", stdout)
