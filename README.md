@@ -696,6 +696,39 @@ To cut a release, bump `cmd/VERSION` in a commit, then tag that commit `vX.Y.Z`
 with the same value. `-ldflags "-X main.version=…"` still overrides the embedded
 value for ad-hoc builds.
 
+### Verifying the workflows locally
+
+`act` runs the workflows in the same container image GitHub uses. Three of the four
+jobs work:
+
+```bash
+act push -j test                                   # gofmt, tidy, tests, -race, vet
+act push -j nix --container-options --privileged   # nix build; see the note below
+act push -j build -e tag.json --artifact-server-path /tmp/act-artifacts
+```
+
+`--container-options --privileged` is needed for the Nix job: a container cannot
+create the namespaces Nix sandboxes builds with, and without them Nix refuses to
+build. `--artifact-server-path` satisfies `upload-artifact`, which otherwise fails
+with `Unable to get the ACTIONS_RUNTIME_TOKEN`.
+
+To exercise the release job, give `act` a tag event:
+
+```json
+{"ref": "refs/tags/v2.0.0",
+ "repository": {"name": "agent-usage-check", "owner": {"login": "ChiaYuChang"},
+                "default_branch": "main", "full_name": "ChiaYuChang/agent-usage-check"}}
+```
+
+The version guard is worth trying both ways: `v2.0.0` passes and a mismatched tag
+fails with `cmd/VERSION says '2.0.0' but the tag is …`.
+
+Two jobs cannot be reproduced locally: `secrets`, because the gitleaks action reads a
+full push payload, and `publish`, because it would act on the real repository.
+
+Always name the job with `-j`: `act` does not evaluate `branches` or `tags-ignore`
+filters, so without it every job in both workflows is planned regardless of the event.
+
 ### Tests
 
 | Layer | Where | What it covers |

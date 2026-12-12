@@ -3,6 +3,10 @@ name: CI
 on:
   push:
     branches: [ main, dev ]
+    # A tag push belongs to release.yml alone. GitHub already excludes tags when only
+    # branches are listed; this states it. Note that `act` does not evaluate
+    # branches or tags filters at all, so select a job with -j when testing locally.
+    tags-ignore: [ "**" ]
   pull_request:
     branches: [ main ]
 
