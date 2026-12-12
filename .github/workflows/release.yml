@@ -52,18 +52,26 @@ jobs:
               ;;
           esac
 
+          # cmd/VERSION is the single source of truth: it is embedded in the binary,
+          # read by default.nix, and must agree with the tag being released.
+          file_version="$(tr -d '[:space:]' < cmd/VERSION)"
+          if [ "${file_version}" != "${VERSION#v}" ]; then
+            echo "cmd/VERSION says '${file_version}' but the tag is '${VERSION}'." >&2
+            echo "Bump cmd/VERSION in a commit before tagging." >&2
+            exit 1
+          fi
+
       - name: Build archive
         env:
           TARGET_OS: ${{ matrix.os }}
           TARGET_ARCH: ${{ matrix.arch }}
         run: |
           set -eu
-          VERSION="${{ github.event.inputs.version || github.ref_name }}"
-          # Strip leading v so --version matches the Nix package version (e.g. 1.0.0).
-          VERSION="${VERSION#v}"
+          # The version is not injected here: cmd/VERSION is embedded in the binary
+          # and was validated against the tag above, so there is one source only.
           mkdir -p dist
           archive_name="agent-usage-check-${TARGET_OS}-${TARGET_ARCH}.tar.gz"
-          GOOS="${TARGET_OS}" GOARCH="${TARGET_ARCH}" CGO_ENABLED=0 go build -ldflags "-X main.version=${VERSION}" -o dist/agent-usage-check ./cmd
+          GOOS="${TARGET_OS}" GOARCH="${TARGET_ARCH}" CGO_ENABLED=0 go build -o dist/agent-usage-check ./cmd
           tar -czf "dist/${archive_name}" -C dist agent-usage-check
           rm -f dist/agent-usage-check
 

@@ -71,13 +71,21 @@ func writeTempConfig(t *testing.T, body string) string {
 	return path
 }
 
+// TestE2EVersion proves the version is embedded: the binary is built here without
+// any -ldflags, so the printed value must come from cmd/VERSION.
 func TestE2EVersion(t *testing.T) {
+	fileVersion, err := os.ReadFile("../cmd/VERSION")
+	if err != nil {
+		t.Fatalf("read cmd/VERSION: %v", err)
+	}
+
 	stdout, stderr, code := runBinary(t, "--version")
 	if code != 0 {
 		t.Fatalf("exit = %d, want 0", code)
 	}
-	if !strings.HasPrefix(stdout, "agent-usage-check ") {
-		t.Errorf("stdout = %q", stdout)
+	want := "agent-usage-check " + strings.TrimSpace(string(fileVersion))
+	if strings.TrimSpace(stdout) != want {
+		t.Errorf("stdout = %q, want %q", stdout, want)
 	}
 	if stderr != "" {
 		t.Errorf("stderr = %q, want empty", stderr)

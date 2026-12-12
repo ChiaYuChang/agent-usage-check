@@ -27,9 +27,6 @@ import (
 	"agent-usage-check/internal/xdg"
 )
 
-// version is overridden at build time via -ldflags "-X main.version=1.0.0".
-var version = "dev"
-
 // errUsage marks a usage problem that parseFlags has already printed.
 var errUsage = errors.New("usage error")
 
@@ -75,7 +72,7 @@ func main() {
 		os.Exit(2)
 	}
 	if opts.version {
-		fmt.Println("agent-usage-check", version)
+		fmt.Println("agent-usage-check", effectiveVersion())
 		return
 	}
 

@@ -511,6 +511,19 @@ nix build .#default              # package, and its checkPhase runs every Go tes
 nix flake check                  # evaluates outputs; see the note about --all-systems
 ```
 
+### Version
+
+The version lives in exactly one file, `cmd/VERSION`:
+
+- the binary embeds it (`//go:embed`), so `go build ./cmd` reports the real
+  number without any flags;
+- `default.nix` derives the package version from it;
+- the release workflow refuses a tag that disagrees with it.
+
+To cut a release, bump `cmd/VERSION` in a commit, then tag that commit `vX.Y.Z`
+with the same value. `-ldflags "-X main.version=…"` still overrides the embedded
+value for ad-hoc builds.
+
 ### Tests
 
 | Layer | Where | What it covers |

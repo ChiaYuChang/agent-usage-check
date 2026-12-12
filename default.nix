@@ -1,6 +1,9 @@
-{ buildGoModule }:
+{ buildGoModule, lib }:
 let
-  version = "1.0.1";
+  # Single source of truth. cmd/VERSION is also embedded in the binary, so a plain
+  # `go build ./cmd` reports the same number, and the release workflow refuses a
+  # tag that disagrees with it.
+  version = lib.removeSuffix "\n" (builtins.readFile ./cmd/VERSION);
 in
 buildGoModule {
   pname = "agent-usage-check";
