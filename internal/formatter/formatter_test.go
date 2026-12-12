@@ -113,29 +113,29 @@ func TestReportOpencodeGo(t *testing.T) {
 	}
 }
 
-func TestAshellStatus(t *testing.T) {
+func TestSimpleStatus(t *testing.T) {
 	st := &provider.UsageStatus{
 		Primary:   &provider.Window{RemainingPercent: intPtr(97)},
 		Secondary: &provider.Window{RemainingPercent: intPtr(40)},
 	}
 	const icon = "󰫣"
-	out := AshellStatus(st, provider.OK(), DisplayOptions{
+	out := SimpleStatus(st, provider.OK(), DisplayOptions{
 		Mode: "remaining",
 		Icon: icon,
 	})
 	want := fmt.Sprintf(DefaultTextFormat, icon, " 97%", " 40%")
 	if out.Text != want || out.Alt != "available" {
-		t.Errorf("unexpected ashell output: %+v, want text %q", out, want)
+		t.Errorf("unexpected simple output: %+v, want text %q", out, want)
 	}
 }
 
-func TestAshellStatusFixedWidth(t *testing.T) {
+func TestSimpleStatusFixedWidth(t *testing.T) {
 	const icon = "󰫣"
-	full := AshellStatus(&provider.UsageStatus{
+	full := SimpleStatus(&provider.UsageStatus{
 		Primary:   &provider.Window{RemainingPercent: intPtr(100)},
 		Secondary: &provider.Window{RemainingPercent: intPtr(7)},
 	}, provider.OK(), DisplayOptions{Mode: "remaining", Icon: icon}).Text
-	na := AshellStatus(nil, provider.Status{Code: provider.StatusNetworkError}, DisplayOptions{Mode: "remaining", Icon: icon}).Text
+	na := SimpleStatus(nil, provider.Status{Code: provider.StatusNetworkError}, DisplayOptions{Mode: "remaining", Icon: icon}).Text
 
 	wantFull := fmt.Sprintf(DefaultTextFormat, icon, "100%", "  7%")
 	wantNA := fmt.Sprintf(DefaultTextFormat, icon, "N/A ", "N/A ")
@@ -150,7 +150,7 @@ func TestAshellStatusFixedWidth(t *testing.T) {
 			full, len([]rune(full)), na, len([]rune(na)))
 	}
 
-	noIcon := AshellStatus(&provider.UsageStatus{
+	noIcon := SimpleStatus(&provider.UsageStatus{
 		Primary: &provider.Window{RemainingPercent: intPtr(93)},
 	}, provider.OK(), DisplayOptions{Mode: "remaining"}).Text
 	wantNoIcon := fmt.Sprintf(DefaultTextFormat, "", " 93%", "N/A ")
@@ -159,12 +159,12 @@ func TestAshellStatusFixedWidth(t *testing.T) {
 	}
 }
 
-func TestAshellStatusCustomFormat(t *testing.T) {
+func TestSimpleStatusCustomFormat(t *testing.T) {
 	st := &provider.UsageStatus{
 		Primary:   &provider.Window{RemainingPercent: intPtr(93)},
 		Secondary: &provider.Window{RemainingPercent: intPtr(87)},
 	}
-	out := AshellStatus(st, provider.OK(), DisplayOptions{
+	out := SimpleStatus(st, provider.OK(), DisplayOptions{
 		Mode:       "remaining",
 		TextFormat: "%s|%s|%s",
 	})
@@ -181,8 +181,9 @@ func TestEmitWritesSelectedFormat(t *testing.T) {
 		want   string
 	}{
 		{FormatJSON, `"remaining":[{"5h":74}]`},
-		{FormatAshell, `"text":`},
+		{FormatSimple, `"text":`},
 		{FormatText, " 74%"},
+		{FormatHuman, "Query time:"},
 	}
 
 	for _, tc := range tests {
@@ -202,7 +203,7 @@ func TestEmitWritesSelectedFormat(t *testing.T) {
 func TestEmitFailureKeepsStdoutValid(t *testing.T) {
 	status := provider.Status{Code: provider.StatusRateLimited, Details: "HTTP 429, retry after 42s"}
 
-	for _, format := range []Format{FormatJSON, FormatAshell, FormatText} {
+	for _, format := range []Format{FormatJSON, FormatSimple, FormatText} {
 		var out, errOut bytes.Buffer
 		err := Emit(&out, &errOut, "opencode-go", nil, status, DisplayOptions{Format: format})
 		if !errors.Is(err, ErrReported) {

@@ -217,7 +217,7 @@ func TestE2ESuccessAgainstLocalServer(t *testing.T) {
 		t.Error("stdout leaked the credential")
 	}
 
-	// Reset times reach the JSON; they used to be dropped while --details showed them.
+	// Reset times reach the JSON; they used to be dropped while the report showed them.
 	for _, want := range []string{
 		`"reset":{"5h":"2026-12-12T09:29:20Z","1w":"2026-12-14T00:00:00Z","monthly":"2027-01-10T09:42:56Z"}`,
 	} {
@@ -248,10 +248,9 @@ func TestE2ETextFormat(t *testing.T) {
 	}
 }
 
-// TestE2EDetailsFailureWritesNoStdout pins the detail-report exception: the report
-// is human-facing, so any failure writes stderr only. A credential failure used to
-// emit a JSON document here while a fetch failure did not.
-func TestE2EDetailsFailureWritesNoStdout(t *testing.T) {
+// TestE2EHumanFailureWritesNoStdout pins the human-format exception: the report is
+// human-facing, so any failure writes stderr only, unlike the machine formats.
+func TestE2EHumanFailureWritesNoStdout(t *testing.T) {
 	cases := map[string]string{
 		"credential failure": "providers:\n  opencode-go:\n    auth: file:///nonexistent/credential\n",
 		"fetch failure":      "providers:\n  opencode-go:\n    auth: text://expired\n    endpoint: http://127.0.0.1:1/usage\n",
@@ -261,7 +260,7 @@ func TestE2EDetailsFailureWritesNoStdout(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			path := writeTempConfig(t, body)
 
-			stdout, stderr, code := runBinary(t, "--config", path, "--details")
+			stdout, stderr, code := runBinary(t, "--config", path, "--format", "human")
 			if code != 1 {
 				t.Errorf("exit = %d, want 1", code)
 			}
@@ -281,7 +280,7 @@ func TestE2EHelpExitsZero(t *testing.T) {
 		t.Errorf("exit = %d, want 0", code)
 	}
 	combined := stdout + stderr
-	for _, want := range []string{"-config", "-provider", "-format", "-details", "-version"} {
+	for _, want := range []string{"-config", "-provider", "-format", "-version"} {
 		if !strings.Contains(combined, want) {
 			t.Errorf("help output missing %q:\n%s", want, combined)
 		}

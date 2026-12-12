@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"agent-usage-check/internal/config"
 	"agent-usage-check/internal/formatter"
@@ -66,7 +67,7 @@ func TestRunEmitsConfigErrorOnStdout(t *testing.T) {
 
 func TestRunEmitsConfigErrorForUnreadableAuthFile(t *testing.T) {
 	path := writeConfigFile(t, `
-format: ashell
+format: simple
 providers:
   opencode-go:
     auth: file:///nonexistent/credential
@@ -82,7 +83,7 @@ providers:
 		t.Fatalf("stdout is not valid JSON: %v (%q)", err, stdout.String())
 	}
 	if document["alt"] != "error" {
-		t.Errorf("ashell alt = %v, want error", document["alt"])
+		t.Errorf("simple alt = %v, want error", document["alt"])
 	}
 }
 
@@ -119,7 +120,7 @@ func TestParseFlagsDefaultsAreZero(t *testing.T) {
 		t.Fatal(err)
 	}
 	// The whole flag-override scheme depends on this invariant.
-	if opts.configPath != "" || opts.provider != "" || opts.format != "" || opts.details || opts.version {
+	if opts.configPath != "" || opts.provider != "" || opts.format != "" || opts.version {
 		t.Errorf("flag defaults are not zero: %+v", opts)
 	}
 }
@@ -128,6 +129,7 @@ func TestParseFlagsDefaultsAreZero(t *testing.T) {
 // INTERNAL bucket: an unreadable credential file is a configuration issue.
 func TestRunUnreadableCredentialIsConfigError(t *testing.T) {
 	path := writeConfigFile(t, `
+format: json
 providers:
   opencode-go:
     auth: file:///nonexistent/credential
@@ -226,53 +228,92 @@ func (detailsOnly) FetchUsage(context.Context) (*provider.UsageStatus, error) {
 	return &provider.UsageStatus{Provider: "plain"}, nil
 }
 
-// TestDetailsReportFetchesCredits is the round-2 T4 gap: disabling the
-// CreditReporter branch inside run stayed green.
-func TestDetailsReportFetchesCredits(t *testing.T) {
-	usage := &provider.UsageStatus{
-		Provider: "fake",
-		Primary:  &provider.Window{},
-	}
+// TestAttachCreditsFetches is the T4 guard: the branch that makes the second
+// request lives in attachCredits, so disabling it there fails this test.
+func TestAttachCreditsFetches(t *testing.T) {
 	reporter := &fakeReporter{credits: []provider.Credit{{Status: "available"}}}
-	display := formatter.DisplayOptions{RemainingChar: "#", UsedChar: "-"}
+	usage := &provider.UsageStatus{Provider: "fake"}
 
-	report := detailsReport(t.Context(), reporter, usage, display)
+	attachCredits(t.Context(), reporter, usage)
+
 	if reporter.calls != 1 {
 		t.Errorf("FetchCredits called %d times, want 1", reporter.calls)
 	}
-	if !strings.Contains(report, "Reload Token") || !strings.Contains(report, "#001") {
-		t.Errorf("report omits the reload tokens:\n%s", report)
-	}
-	if usage.Credits == nil {
-		t.Error("credits were not attached to the usage")
+	if len(usage.Credits) != 1 {
+		t.Errorf("credits = %+v", usage.Credits)
 	}
 }
 
-func TestDetailsReportSurvivesCreditsFailure(t *testing.T) {
-	usage := &provider.UsageStatus{Provider: "fake", Primary: &provider.Window{RemainingPercent: intPtrLocal(85)}}
+func TestAttachCreditsSurvivesFailure(t *testing.T) {
 	reporter := &fakeReporter{creditsErr: errors.New("boom")}
-	display := formatter.DisplayOptions{RemainingChar: "#", UsedChar: "-"}
+	usage := &provider.UsageStatus{Provider: "fake"}
 
-	report := detailsReport(t.Context(), reporter, usage, display)
-	if !strings.Contains(report, "5h: 85% remaining") {
-		t.Errorf("a credits failure destroyed the quota report:\n%s", report)
-	}
-	if strings.Contains(report, "Reload Token") {
-		t.Errorf("an unavailable endpoint must not read as an empty list:\n%s", report)
-	}
+	attachCredits(t.Context(), reporter, usage)
+
 	if usage.Credits != nil {
-		t.Error("a failed fetch must leave Credits nil")
+		t.Error("a failed fetch must leave Credits nil so the section is omitted")
 	}
 }
 
-func TestDetailsReportSkipsNonReporters(t *testing.T) {
+func TestAttachCreditsSkipsNonReporters(t *testing.T) {
 	usage := &provider.UsageStatus{Provider: "plain"}
-	report := detailsReport(t.Context(), detailsOnly{}, usage, formatter.DisplayOptions{RemainingChar: "#", UsedChar: "-"})
+	attachCredits(t.Context(), detailsOnly{}, usage)
 	if usage.Credits != nil {
 		t.Error("a provider without CreditReporter must not gain credits")
 	}
-	if !strings.Contains(report, "Query time:") {
-		t.Errorf("report missing:\n%s", report)
+}
+
+// TestHumanReportShowsCredits proves the human format renders what attachCredits
+// attaches: a regression where credits are attached but ignored still fails.
+func TestHumanReportShowsCredits(t *testing.T) {
+	usage := &provider.UsageStatus{
+		Provider:  "fake",
+		Primary:   &provider.Window{RemainingPercent: intPtrLocal(85)},
+		Secondary: nil,
+		Credits:   []provider.Credit{{Status: "available", ExpiresAt: time.Now().Add(time.Hour)}},
+	}
+
+	var out, errOut bytes.Buffer
+	display := formatter.DisplayOptions{Format: formatter.FormatHuman, RemainingChar: "#", UsedChar: "-"}
+	if err := formatter.Emit(&out, &errOut, "fake", usage, provider.OK(), display); err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"Reload Token", "#001"} {
+		if !strings.Contains(out.String(), want) {
+			t.Errorf("report omits %q:\n%s", want, out.String())
+		}
+	}
+}
+
+func TestHumanFormatFailureWritesNoStdout(t *testing.T) {
+	var out, errOut bytes.Buffer
+	display := formatter.DisplayOptions{Format: formatter.FormatHuman, RemainingChar: "#", UsedChar: "-"}
+	status := provider.Status{Code: provider.StatusConfigError, Details: "boom"}
+
+	if err := formatter.Emit(&out, &errOut, "fake", nil, status, display); !errors.Is(err, formatter.ErrReported) {
+		t.Fatalf("Emit() = %v, want ErrReported", err)
+	}
+	if out.Len() != 0 {
+		t.Errorf("stdout = %q, want empty for a failed human report", out.String())
+	}
+	if !strings.Contains(errOut.String(), "CONFIG_ERROR") {
+		t.Errorf("stderr = %q", errOut.String())
+	}
+}
+
+func TestHumanFormatSkipsNonReporters(t *testing.T) {
+	usage := &provider.UsageStatus{Provider: "plain"}
+	var out, errOut bytes.Buffer
+	display := formatter.DisplayOptions{Format: formatter.FormatHuman, RemainingChar: "#", UsedChar: "-"}
+
+	if err := formatter.Emit(&out, &errOut, "plain", usage, provider.OK(), display); err != nil {
+		t.Fatal(err)
+	}
+	if usage.Credits != nil {
+		t.Error("a provider without CreditReporter must not gain credits")
+	}
+	if !strings.Contains(out.String(), "Query time:") {
+		t.Errorf("report missing:\n%s", out.String())
 	}
 }
 

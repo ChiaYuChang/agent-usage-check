@@ -14,7 +14,6 @@ import (
 	"os/signal"
 	"strings"
 	"syscall"
-	"time"
 
 	"agent-usage-check/internal/config"
 	"agent-usage-check/internal/formatter"
@@ -35,7 +34,6 @@ type options struct {
 	configPath string
 	provider   string
 	format     string
-	details    bool
 	version    bool
 }
 
@@ -48,8 +46,7 @@ func parseFlags(args []string) (options, error) {
 	// user passed the flag, which is how the config file gets overridden.
 	fs.StringVar(&opts.configPath, "config", "", "path to the configuration file (absolute)")
 	fs.StringVar(&opts.provider, "provider", "", "provider to use: openai, agy or opencode-go")
-	fs.StringVar(&opts.format, "format", "", "output format: json, ashell or text")
-	fs.BoolVar(&opts.details, "details", false, "print the detailed usage report")
+	fs.StringVar(&opts.format, "format", "", "output format: json, simple, text or human (default)")
 	fs.BoolVar(&opts.version, "version", false, "print the version and exit")
 
 	if err := fs.Parse(args); err != nil {
@@ -130,12 +127,12 @@ func run(ctx context.Context, opts options, stdout, stderr io.Writer) error {
 	// a machine-readable document on stdout.
 	credential, err := resolveCredential(ctx, &cfg, spec, creds)
 	if err != nil {
-		return emitFailure(stdout, stderr, spec.Name, display, opts.details, asConfigError(err))
+		return emitFailure(stdout, stderr, spec.Name, display, asConfigError(err))
 	}
 
 	impl, err := build(client, spec, &cfg, credential)
 	if err != nil {
-		return emitFailure(stdout, stderr, spec.Name, display, opts.details, &provider.Status{
+		return emitFailure(stdout, stderr, spec.Name, display, &provider.Status{
 			Code: provider.StatusConfigError, Details: err.Error(),
 		})
 	}
@@ -143,13 +140,8 @@ func run(ctx context.Context, opts options, stdout, stderr io.Writer) error {
 	usage, fetchErr := impl.FetchUsage(ctx)
 	status := provider.StatusFrom(fetchErr)
 
-	if opts.details {
-		if !status.IsOK() {
-			fmt.Fprintf(stderr, "agent-usage-check: %s\n", status.Error())
-			return formatter.ErrReported
-		}
-		fmt.Fprint(stdout, detailsReport(ctx, impl, usage, display))
-		return nil
+	if display.Format == formatter.FormatHuman && status.IsOK() {
+		attachCredits(ctx, impl, usage)
 	}
 
 	return formatter.Emit(stdout, stderr, spec.Name, usage, status, display)
@@ -187,17 +179,17 @@ func loadConfig(path string, cfg *config.Config, required bool) error {
 	return err
 }
 
-// detailsReport renders the detail report. Reload tokens live behind a second
-// endpoint and only this report shows them, so the extra request happens here and
-// nowhere else. A failure leaves Credits nil, which the formatter renders as "no
-// token section" rather than "none available": an outage is not an empty list.
-func detailsReport(ctx context.Context, impl provider.Provider, usage *provider.UsageStatus, display formatter.DisplayOptions) string {
-	if reporter, ok := impl.(provider.CreditReporter); ok {
-		if credits, err := reporter.FetchCredits(ctx); err == nil {
-			usage.Credits = credits
-		}
+// attachCredits fetches reload tokens, which only the human report shows. It keeps
+// the extra request in one place, and a failure leaves Credits nil so the report
+// omits the token section instead of claiming none are available.
+func attachCredits(ctx context.Context, impl provider.Provider, usage *provider.UsageStatus) {
+	reporter, ok := impl.(provider.CreditReporter)
+	if !ok {
+		return
 	}
-	return formatter.Report(usage, time.Now(), display)
+	if credits, err := reporter.FetchCredits(ctx); err == nil {
+		usage.Credits = credits
+	}
 }
 
 // asConfigError classifies a startup failure as CONFIG_ERROR. The resolver and
@@ -210,19 +202,10 @@ func asConfigError(err error) error {
 	return &provider.Status{Code: provider.StatusConfigError, Details: err.Error()}
 }
 
-// emitFailure reports a configuration failure once. The selected format is used
-// so a consumer keeps receiving parseable output, except for the detail report:
-// that is human-facing, has no machine-readable form, and writes nothing to
-// stdout on failure — the same rule a failed fetch follows.
-func emitFailure(stdout, stderr io.Writer, name string, display formatter.DisplayOptions, details bool, err error) error {
-	status := provider.StatusFrom(err)
-
-	if details {
-		fmt.Fprintf(stderr, "agent-usage-check: %s\n", status.Error())
-		return formatter.ErrReported
-	}
-
-	return formatter.Emit(stdout, stderr, name, nil, status, display)
+// emitFailure reports a configuration failure once, in the selected format. The
+// human report writes nothing to stdout on failure, which Emit decides.
+func emitFailure(stdout, stderr io.Writer, name string, display formatter.DisplayOptions, err error) error {
+	return formatter.Emit(stdout, stderr, name, nil, provider.StatusFrom(err), display)
 }
 
 // newCredentialSet registers the supported auth:// schemes. Env names are never

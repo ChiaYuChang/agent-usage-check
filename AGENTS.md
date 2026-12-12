@@ -27,6 +27,9 @@ Do not change these without an explicit request.
   env names are not configurable.
 - User-supplied paths must be absolute. `~` is never expanded, and `.`/`..`
   segments are rejected before any path cleaning.
+- Formats: `json`, `simple`, `text`, `human` (default). `simple` is the
+  `{"text","alt"}` pair and names a payload, not a bar. `human` has no
+  machine-readable form, so it writes nothing to stdout on failure.
 - JSON: `display.mode` selects exactly one of `usage`/`remaining`; arrays are never
   `null`; each element carries `reset` (RFC3339, UTC) for the windows it knows;
   `group` appears only when there are several groups; `status` is always present.

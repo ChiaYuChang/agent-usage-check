@@ -21,8 +21,9 @@ import (
 // Output formats accepted by format.
 const (
 	FormatJSON   = "json"
-	FormatAshell = "ashell"
+	FormatSimple = "simple"
 	FormatText   = "text"
+	FormatHuman  = "human"
 )
 
 // Display modes accepted by display.mode.
@@ -47,7 +48,7 @@ type Config struct {
 	Providers       Providers `yaml:"providers"`
 }
 
-// Display controls rendering for the ashell, text and detail formats. It does
+// Display controls rendering for the simple, text and human formats. It does
 // not change the JSON payload's shape beyond selecting usage or remaining.
 type Display struct {
 	Mode   string `yaml:"mode"`
@@ -119,7 +120,9 @@ type OpenCodeGo struct {
 // Default returns the configuration used when no file is present.
 func Default() Config {
 	return Config{
-		Format: FormatJSON,
+		// The default is the human report: a bare invocation should explain itself.
+		// A status bar or a script names its format explicitly.
+		Format: FormatHuman,
 		Display: Display{
 			Mode:   ModeRemaining,
 			Chars:  Chars{Remaining: DefaultRemainingChar, Used: DefaultUsedChar},
@@ -192,10 +195,11 @@ func (c *Config) Validate(known []string, creds *resolver.Set) error {
 
 func (c *Config) validateFormat() error {
 	switch c.Format {
-	case FormatJSON, FormatAshell, FormatText:
+	case FormatJSON, FormatSimple, FormatText, FormatHuman:
 		return nil
 	}
-	return fmt.Errorf("format: must be %s, %s or %s, got %q", FormatJSON, FormatAshell, FormatText, c.Format)
+	return fmt.Errorf("format: must be %s, %s, %s or %s, got %q",
+		FormatJSON, FormatSimple, FormatText, FormatHuman, c.Format)
 }
 
 func (c *Config) validateDisplay() error {

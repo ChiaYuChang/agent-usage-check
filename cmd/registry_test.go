@@ -54,8 +54,8 @@ func TestFormatConstantsMatchConfig(t *testing.T) {
 	if config.FormatJSON != string(formatter.FormatJSON) {
 		t.Errorf("config.FormatJSON %q != formatter.FormatJSON %q", config.FormatJSON, formatter.FormatJSON)
 	}
-	if config.FormatAshell != string(formatter.FormatAshell) {
-		t.Errorf("config.FormatAshell %q != formatter.FormatAshell %q", config.FormatAshell, formatter.FormatAshell)
+	if config.FormatSimple != string(formatter.FormatSimple) {
+		t.Errorf("config.FormatSimple %q != formatter.FormatSimple %q", config.FormatSimple, formatter.FormatSimple)
 	}
 	if config.FormatText != string(formatter.FormatText) {
 		t.Errorf("config.FormatText %q != formatter.FormatText %q", config.FormatText, formatter.FormatText)

@@ -21,10 +21,14 @@ type Format string
 const (
 	// FormatJSON emits the structured document built by NewJSON.
 	FormatJSON Format = "json"
-	// FormatAshell emits the {"text","alt"} pair a bar can consume directly.
-	FormatAshell Format = "ashell"
-	// FormatText emits one fixed-width line.
+	// FormatSimple emits the {"text","alt"} pair a bar can consume directly. The
+	// name describes the shape, not one particular bar.
+	FormatSimple Format = "simple"
+	// FormatText emits one fixed-width line and nothing else.
 	FormatText Format = "text"
+	// FormatHuman emits the multi-line report: progress bars, reset countdowns and
+	// reload tokens. It is human-facing and has no machine-readable form.
+	FormatHuman Format = "human"
 )
 
 // DefaultTextFormat renders the status bar text at a fixed width: icon in 2
@@ -69,8 +73,8 @@ func textValue(ok bool, v int) string {
 	return fmt.Sprintf("%3d%%", v)
 }
 
-// AshellOutput is the {"text","alt"} pair consumed by status bars.
-type AshellOutput struct {
+// SimpleOutput is the {"text","alt"} pair consumed by status bars.
+type SimpleOutput struct {
 	Text string `json:"text"`
 	Alt  string `json:"alt"`
 }
@@ -205,9 +209,9 @@ func Report(st *provider.UsageStatus, now time.Time, options DisplayOptions) str
 	return output.String()
 }
 
-// AshellStatus renders the {"text","alt"} pair.
-func AshellStatus(st *provider.UsageStatus, status provider.Status, options DisplayOptions) AshellOutput {
-	output := AshellOutput{
+// SimpleStatus renders the {"text","alt"} pair.
+func SimpleStatus(st *provider.UsageStatus, status provider.Status, options DisplayOptions) SimpleOutput {
+	output := SimpleOutput{
 		Text: fmt.Sprintf(options.textFormat(), options.Icon, textValue(false, 0), textValue(false, 0)),
 		Alt:  "error",
 	}
@@ -234,22 +238,30 @@ func AshellStatus(st *provider.UsageStatus, status provider.Status, options Disp
 	return output
 }
 
-// Emit writes one status to out and any failure reason to errOut. The selected
-// format always produces valid output, so a consumer can parse stdout even when
-// the fetch failed; the reason is only ever written to stderr.
+// Emit writes one status to out and any failure reason to errOut. Every format
+// produces valid output on success, so a consumer can parse stdout; on failure the
+// machine formats still emit a document while the human report writes nothing,
+// because there is no machine-readable form of it.
 func Emit(out, errOut io.Writer, providerName string, st *provider.UsageStatus, status provider.Status, options DisplayOptions) error {
-	var marshalErr error
+	var writeErr error
+
 	switch options.Format {
 	case FormatJSON:
-		marshalErr = json.NewEncoder(out).Encode(NewJSON(providerName, st, status, options))
+		writeErr = json.NewEncoder(out).Encode(NewJSON(providerName, st, status, options))
 	case FormatText:
-		_, marshalErr = fmt.Fprintln(out, AshellStatus(st, status, options).Text)
-	default: // FormatAshell
-		marshalErr = json.NewEncoder(out).Encode(AshellStatus(st, status, options))
+		_, writeErr = fmt.Fprintln(out, SimpleStatus(st, status, options).Text)
+	case FormatSimple:
+		writeErr = json.NewEncoder(out).Encode(SimpleStatus(st, status, options))
+	case FormatHuman:
+		if status.IsOK() {
+			_, writeErr = io.WriteString(out, Report(st, time.Now(), options))
+		}
+	default:
+		writeErr = fmt.Errorf("formatter: unknown format %q", options.Format)
 	}
 
-	if marshalErr != nil {
-		return marshalErr
+	if writeErr != nil {
+		return writeErr
 	}
 	if !status.IsOK() {
 		fmt.Fprintf(errOut, "agent-usage-check: %s\n", status.Error())

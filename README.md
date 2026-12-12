@@ -127,7 +127,7 @@ providers.openai.auth = "file://${config.home.homeDirectory}/.codex/auth.json";
 
 After `home-manager switch`, `~/.config/agent-usage-check/config.yaml` is a symlink
 into the store; `agent-usage-check config`-style inspection is not implemented, so
-`cat` it or `agent-usage-check --details` to sanity-check.
+`cat` it or run `agent-usage-check --format human` to sanity-check.
 
 #### Waybar through home-manager
 
@@ -136,7 +136,7 @@ into the store; `agent-usage-check config`-style inspection is not implemented, 
 {
   programs.waybar.settings.mainBar = {
     "custom/usage" = {
-      exec = "agent-usage-check --format ashell";
+      exec = "agent-usage-check --format simple";
       interval = 900;              # >= 60; one run costs one upstream request
       return-type = "json";
       format = "{}";
@@ -227,7 +227,7 @@ Every key is optional. Unknown keys are rejected.
 ```yaml
 default_provider: opencode-go     # empty = the only enabled provider
 
-format: json                      # json | ashell | text
+format: human                     # json | simple | text | human
 
 display:
   mode: remaining                 # remaining | used
@@ -260,7 +260,7 @@ providers:
 | Key | Type | Default |
 | --- | --- | --- |
 | `default_provider` | string | derived from the enabled providers |
-| `format` | enum | `json` |
+| `format` | enum | `human` |
 | `display.mode` | enum | `remaining` |
 | `display.chars.remaining` / `.used` | string | `■` / `□` |
 | `display.format` | string | `%2s  5hr: %s 1w: %s` |
@@ -321,11 +321,11 @@ That key is renewed only by creating a new one in the console — running
 
 #### C. Status bar output
 
-`ashell` for the bar, percentages shown as *used*, and one icon per provider.
+`simple` for the bar, percentages shown as *used*, and one icon per provider.
 
 ```yaml
 default_provider: agy
-format: ashell
+format: simple
 
 display:
   mode: used
@@ -353,8 +353,8 @@ With this file `agent-usage-check` prints the used percentages, for example:
 ```
 
 `--format text` prints the same line without the JSON wrapper, which is handy in a
-shell prompt. Note that `display.time` also drives the `Query time:` line in
-`--details`.
+shell prompt. `display.time` also drives the `Query time:` line of the `human`
+report.
 
 ### Paths
 
@@ -461,7 +461,7 @@ Environment variable names are compile-time constants and cannot be configured.
 
 ## Output
 
-### `format: json` (default)
+### `format: json`
 
 `display.mode` decides which single array appears. The other key is absent, and
 both are absent when the fetch fails — `status.code` tells you which case it is.
@@ -483,8 +483,8 @@ both are absent when the fetch fails — `status.code` tells you which case it i
 Each array element carries the percentages and, in `reset`, when those windows
 reset: RFC3339 in **UTC**, so the output does not depend on the machine's zone. A
 window with no known reset is omitted from `reset`, and `reset` itself disappears
-when nothing in the group has one. That is the same information `--details`
-renders as `Reset in:`.
+when nothing in the group has one. That is the same information the `human`
+format renders as `Reset in:`.
 
 A window that is completely unused has not started its timer, so no reset can be
 computed: `agy` reports the percentage but no time, and the `reset` object simply
@@ -506,15 +506,24 @@ status stays `OK`.
 | `group` | which group, only when a provider reports several |
 | `reset` | when each window resets, RFC3339 UTC; omitted when unknown |
 
-### `format: ashell`
+### `format: simple`
 
 ```json
 {"text":"    5hr: 100% 1w:   1%","alt":"available"}
 ```
 
-`alt` is `available`, `exhausted` or `error`. It is Ashell's state field; Waybar
-reads `text` from the same payload and styles through its own `class`, which this
-tool does not emit.
+`alt` is `available`, `exhausted` or `error`: Ashell's state field. Waybar reads
+`text` from the same payload and styles through its own `class`, which this tool
+does not emit. The name describes the payload, not one particular bar.
+
+### format values
+
+| value | output | for |
+| --- | --- | --- |
+| `human` | the multi-line report above | a person reading a terminal (default) |
+| `simple` | the `{"text","alt"}` pair | a status bar |
+| `text` | the `text` value alone | a shell prompt or a script that wants one line |
+| `json` | the structured document | a script that wants the numbers |
 
 ### `format: text`
 
@@ -526,12 +535,26 @@ Fixed width: the icon takes 2 cells, each value 4. Missing windows render as
 `N/A `. `display.format` replaces the layout; it must contain exactly three `%s`
 verbs for (icon, 5hr, 1w), which is checked at startup.
 
-### `--details`
+### `format: human` (default)
 
 A multi-line report with progress bars, reset countdowns and, for `openai`,
-reload-token expiry. Reload tokens live behind a second endpoint, so `--details`
-on `openai` performs one extra request; a failure there only omits the token
-section.
+reload-token expiry:
+
+```
+OpenCode Go Usage
+Query time: 2026-12-12 21:04
+
+5h: 97% remaining, 3% used
+[■■■■■■■■■■■■■■■■■■■■■■■■■■■□]
+
+1w: 90% remaining, 10% used
+[■■■■■■■■■■■■■■■■■■■■■■■■□□□□]
+Reset in: 1d 11h 27m
+```
+
+Reload tokens live behind a second endpoint, so this format performs one extra
+request on `openai`; a failure there only omits the token section. `display.mode`
+does not apply — the report always shows both remaining and used.
 
 ## CLI
 
@@ -539,18 +562,17 @@ section.
 | --- | --- |
 | `--config <absolute path>` | the configuration file location |
 | `--provider <name>` | `default_provider` |
-| `--format <json\|ashell\|text>` | `format` |
-| `--details` | print the detailed report instead |
+| `--format <json\|simple\|text\|human>` | `format` |
 | `--version` | print the version and exit |
 
 ## Contract
 
 | Guarantee | Detail |
 | --- | --- |
-| One run, one upstream call | There is no cache, so each invocation performs one fetch. A status bar calling this every 5 seconds will perform 17 280 fetches a day: set the bar's interval to 60 s or more, ideally 900 s. The only extra request is `--details` on `openai`, which fetches reload tokens from a second endpoint; if that request fails the quota report is still printed and the token section is left out rather than reported as empty.
+| One run, one upstream call | There is no cache, so each invocation performs one fetch. A status bar calling this every 5 seconds will perform 17 280 fetches a day: set the bar's interval to 60 s or more, ideally 900 s. The only extra request is `format: human` on `openai`, which fetches reload tokens from a second endpoint; if that request fails the report is still printed and the token section is left out rather than reported as empty.
 
 Redirects are refused, not followed. A credential travels in an `Authorization` header and Go preserves that header on a same-host redirect, so validating only the configured endpoint cannot cover where a server sends us next. A redirect therefore surfaces as `NETWORK_ERROR`. |
-| `stdout` carries a document once the configuration is valid | A credential, construction or fetch failure still produces parseable output in the selected format, so a consumer can always parse stdout. Failures *before* that point — an unparsable configuration file, a rejected setting, a `default_provider` that names a missing block — exit 1 with an empty stdout and the reason on stderr, because the requested format itself may be what is invalid. `--details` on a fetch failure writes nothing to stdout. |
+| `stdout` carries a document once the configuration is valid | A credential, construction or fetch failure still produces parseable output in the selected format, so a consumer can always parse stdout. Failures *before* that point — an unparsable configuration file, a rejected setting, a `default_provider` that names a missing block — exit 1 with an empty stdout and the reason on stderr, because the requested format itself may be what is invalid. The `human` format writes nothing to stdout on failure, since it has no machine-readable form. |
 | `stderr` carries the reason | Written exactly once per failure. |
 | Exit code | `0` on success, `1` on a fetch or configuration failure, `2` on a usage error. |
 
@@ -567,12 +589,12 @@ All times are rendered in the local time zone.
 
 ## Status bar examples
 
-Waybar polls the command, so no `--watch` flag is needed. Use `--format ashell`:
+Waybar polls the command, so no `--watch` flag is needed. Use `--format simple`:
 the default `json` mode has no `text` field, so Waybar would render nothing.
 
 ```jsonc
 "custom/usage": {
-  "exec": "agent-usage-check --format ashell",
+  "exec": "agent-usage-check --format simple",
   "interval": 900,          // >= 60, 900 recommended
   "return-type": "json",
   "format": "{}",
@@ -706,7 +728,14 @@ migration path. The changes, in the order you will notice them:
 - the on-disk cache was removed, so the previous `cache.json` can be deleted;
 - `--watch`, `--once` and `--output` were removed: use the bar's interval or pipe
   the output;
-- JSON output gained `provider`, `usage`/`remaining` and `status`, and lost
+- `format` values are `json`, `simple`, `text` and `human`. `ashell` became
+  `simple` (the payload is not specific to one bar) and `--details` became
+  `--format human`;
+- the default format is `human`, so a bare run prints the report. A status bar or a
+  script names its format explicitly;
+- `--details` is gone: four flags remain (`--config`, `--provider`, `--format`,
+  `--version`);
+- JSON output gained `provider`, `usage`/`remaining`, `reset` and `status`, and lost
   `name`, `alt` and `groups`;
 - failures now exit non-zero and print the reason to `stderr`.
 

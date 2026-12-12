@@ -42,8 +42,8 @@ func writeConfig(t *testing.T, body string) string {
 
 func TestDefault(t *testing.T) {
 	cfg := Default()
-	if cfg.Format != FormatJSON {
-		t.Errorf("Format = %q, want json", cfg.Format)
+	if cfg.Format != FormatHuman {
+		t.Errorf("Format = %q, want the human report by default", cfg.Format)
 	}
 	if cfg.Display.Mode != ModeRemaining {
 		t.Errorf("Mode = %q, want remaining", cfg.Display.Mode)
@@ -104,7 +104,7 @@ func TestLoadKeepsDefaultsForOmittedKeys(t *testing.T) {
 	if err := Load(path, &cfg); err != nil {
 		t.Fatal(err)
 	}
-	if cfg.Format != FormatJSON || cfg.Display.Mode != ModeRemaining {
+	if cfg.Format != FormatHuman || cfg.Display.Mode != ModeRemaining {
 		t.Errorf("omitted keys lost their defaults: %+v", cfg)
 	}
 	if cfg.Display.Chars.Remaining != DefaultRemainingChar {
@@ -131,7 +131,7 @@ func TestLoadMissingFileReportsNotExist(t *testing.T) {
 	if !os.IsNotExist(err) {
 		t.Fatalf("Load() = %v, want a not-exist error", err)
 	}
-	if cfg.Format != FormatJSON {
+	if cfg.Format != FormatHuman {
 		t.Error("a missing file must leave the config untouched")
 	}
 }
@@ -145,7 +145,7 @@ func TestLoadEmptyFileIsNotAnError(t *testing.T) {
 
 func TestValidateFormat(t *testing.T) {
 	creds := testCreds(t)
-	for _, format := range []string{FormatJSON, FormatAshell, FormatText} {
+	for _, format := range []string{FormatJSON, FormatSimple, FormatText, FormatHuman} {
 		cfg := validConfig()
 		cfg.Format = format
 		if err := cfg.Validate(known, creds); err != nil {
