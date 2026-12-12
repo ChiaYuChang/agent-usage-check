@@ -42,6 +42,10 @@ in
         generated file lives in the Nix store and is therefore world-readable, so
         a credential written here is exposed to every local user: prefer
         `auth = "file:///run/secrets/..."` or the provider's environment variable.
+
+        Provider run-time dependencies are not installed by this module. The `agy`
+        provider executes a binary, so either put it on the session PATH with
+        `home.packages` or give it an absolute `providers.agy.exec`.
       '';
       example = lib.literalExpression ''
         {

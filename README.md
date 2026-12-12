@@ -120,6 +120,9 @@ providers.openai.auth = "file://${config.home.homeDirectory}/.codex/auth.json";
   the status bar's own interval is the schedule.
 - Leaves `settings = { }` alone: with no settings, no file is generated and the
   binary uses its built-in defaults.
+- Installs no provider run-time dependencies. `agy` must come from somewhere else,
+  usually `home.packages`, and either be on `PATH` or be given as an absolute
+  `providers.agy.exec` — see [Runtime requirements](#runtime-requirements).
 
 After `home-manager switch`, `~/.config/agent-usage-check/config.yaml` is a symlink
 into the store; `agent-usage-check config`-style inspection is not implemented, so
@@ -152,6 +155,52 @@ go build -o agent-usage-check ./cmd
 ```
 
 `go.mod` requires Go 1.27.
+
+## Runtime requirements
+
+The executable is a static Go binary: apart from the operating system it needs
+nothing. What each *provider* needs at run time is a different question.
+
+| provider | run-time requirement |
+| --- | --- |
+| `opencode-go` | none — one API key over HTTPS |
+| `openai` | the credential file written by the Codex CLI (`$HOME/.codex/auth.json`); the CLI itself is never executed |
+| `agy` | **the `agy` binary**, executed as a subprocess |
+
+Only the `agy` provider starts another program:
+
+```bash
+agy -p /usage -output-format json
+```
+
+`exec` defaults to `agy`, which is a `PATH` lookup. A status bar, a systemd unit or
+any process started with a minimal `PATH` can therefore fail with `EXEC_FAILED`
+even though the binary is installed. An absolute path removes that failure mode:
+
+```yaml
+providers:
+  agy:
+    exec: /run/current-system/sw/bin/agy    # NixOS
+    #    ~/.nix-profile/bin/agy            # standalone home-manager
+```
+
+A missing `agy` affects only that provider: one run uses one provider, so the
+others keep working.
+
+Finding the binary is only half of it. `agy` reads its own configuration, so the
+process still needs a usable `HOME`; running the tool with a stripped environment
+makes `agy` exit `1`, which is reported as `EXEC_FAILED` with `exit status 1`
+rather than a lookup error. The two messages tell you which half is broken:
+
+| `details` | meaning |
+| --- | --- |
+| `exec: "agy": executable file not found in $PATH` | the lookup failed — set an absolute `exec` or fix `PATH` |
+| `exit status 1` | `agy` ran and gave up — usually its own environment or a broken login |
+
+`codex` is a different story. Nothing executes it, but it is what *writes and
+refreshes* `$HOME/.codex/auth.json`, and an access token expires. A machine that
+never runs the Codex CLI eventually needs a fresh login; copying the token out of
+that file trades the dependency for periodic re-copying.
 
 ## Configuration
 
