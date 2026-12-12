@@ -699,29 +699,20 @@ workflow file of the commit it points at, so a tag on an older commit would exec
 older `release.yml`.
 
 ```bash
-# 1. the version bump, as its own commit
-echo '2.0.0' > cmd/VERSION
+task release:bump VERSION=2.0.0     # writes cmd/VERSION, then runs the gate
 jj commit -m 'release!: 2.0.0'
-
-# 2. main must BE that commit, then push it
-jj bookmark set main -r @-
-jj git push --remote origin --bookmark main
-
-# 3. wait for every CI job on that exact commit
-gh run list --workflow CI --commit "$(git rev-parse main)" --limit 1
-gh run watch <run-id> --exit-status
-
-# 4. tag the reviewed commit; the task refuses if anything disagrees
-task release:tag
-
-# 5. push the tag, fully qualified so it cannot be confused with a bookmark
-git push origin refs/tags/v2.0.0:refs/tags/v2.0.0
+jj bookmark set main -r @-          # main must BE the released commit
+task release                        # push, wait for CI, tag, push the tag
 ```
 
+`task release` is those last steps in order; each is also runnable alone
+(`release:preflight`, `release:push-main`, `release:wait-ci`, `release:tag`,
+`release:push-tag`), and `task release:status` says where the commit stands. The CI wait
+is not optional: `release.yml` re-runs only the Go checks, so the full CI run — secret
+scanning and the Nix build included — is what proves the commit being published.
+
 `release.yml` then runs `verify` (the same `checks.yml` every commit gets: formatting,
-tidy, tests, race, vet) → `build` (two targets) → `publish`. Secret scanning and the Nix
-build are not repeated there; step 3 is what guarantees the whole CI run is green on the
-commit being published.
+tidy, tests, race, vet) → `build` (two targets) → `publish`.
 
 Never reuse a version number: if a release is wrong, cut `2.0.1` instead of retagging,
 because the old archive may already have been downloaded.
