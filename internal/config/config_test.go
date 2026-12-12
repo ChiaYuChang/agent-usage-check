@@ -458,3 +458,37 @@ func TestDisplayFormatRejectsMalformedPrecision(t *testing.T) {
 		}
 	}
 }
+
+// TestValidateAgyTimeout covers providers.agy.timeout: agy may take minutes, so the
+// value must be a positive duration and is otherwise rejected at startup.
+func TestValidateAgyTimeout(t *testing.T) {
+	creds := testCreds(t)
+
+	for _, timeout := range []string{"2m", "90s", "1h30m"} {
+		cfg := validConfig()
+		cfg.Providers.Agy = &Agy{Timeout: timeout}
+		cfg.DefaultProvider = "opencode-go"
+		if err := cfg.Validate(known, creds); err != nil {
+			t.Errorf("timeout %q rejected: %v", timeout, err)
+		}
+		if got := cfg.Providers.Agy.TimeoutDuration(); got <= 0 {
+			t.Errorf("TimeoutDuration() = %s for %q", got, timeout)
+		}
+	}
+
+	for _, timeout := range []string{"2", "abc", "0s", "-5s"} {
+		cfg := validConfig()
+		cfg.Providers.Agy = &Agy{Timeout: timeout}
+		cfg.DefaultProvider = "opencode-go"
+		if err := cfg.Validate(known, creds); err == nil {
+			t.Errorf("timeout %q accepted", timeout)
+		}
+	}
+
+	// Unset means the provider default.
+	cfg := validConfig()
+	cfg.Providers.Agy = &Agy{}
+	if got := cfg.Providers.Agy.TimeoutDuration(); got != 0 {
+		t.Errorf("unset timeout = %s, want 0 so the provider default applies", got)
+	}
+}

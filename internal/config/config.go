@@ -10,6 +10,7 @@ import (
 	"net/url"
 	"os"
 	"strings"
+	"time"
 
 	"gopkg.in/yaml.v3"
 
@@ -90,6 +91,22 @@ type Agy struct {
 	Provider `yaml:",inline"`
 	Exec     string `yaml:"exec"`
 	Group    string `yaml:"group"`
+	// Timeout bounds one run, as a Go duration. Empty selects the provider's
+	// default, which is deliberately generous: agy verifies on its own side.
+	Timeout string `yaml:"timeout"`
+}
+
+// TimeoutDuration parses the configured timeout. A zero result means "use the
+// provider default"; Validate has already rejected anything unparsable.
+func (a *Agy) TimeoutDuration() time.Duration {
+	if a == nil || a.Timeout == "" {
+		return 0
+	}
+	parsed, err := time.ParseDuration(a.Timeout)
+	if err != nil || parsed <= 0 {
+		return 0
+	}
+	return parsed
 }
 
 // OpenCodeGo reads the OpenCode Go usage endpoint.
@@ -268,6 +285,11 @@ func (c *Config) validateProviders(creds *resolver.Set) error {
 				errs = append(errs, fmt.Errorf("providers.%s.exec: %w", block.Name, err))
 			}
 		}
+		if block.Timeout != "" {
+			if err := validateDuration("providers."+block.Name+".timeout", block.Timeout); err != nil {
+				errs = append(errs, err)
+			}
+		}
 		if block.Endpoint != "" {
 			if err := validateEndpoint(block.Name, block.Endpoint); err != nil {
 				errs = append(errs, err)
@@ -275,6 +297,19 @@ func (c *Config) validateProviders(creds *resolver.Set) error {
 		}
 	}
 	return errors.Join(errs...)
+}
+
+// validateDuration rejects anything time.ParseDuration accepts but we do not: a
+// non-positive value would make every run time out immediately.
+func validateDuration(key, raw string) error {
+	parsed, err := time.ParseDuration(raw)
+	if err != nil {
+		return fmt.Errorf("%s: %w", key, err)
+	}
+	if parsed <= 0 {
+		return fmt.Errorf("%s: must be greater than zero, got %q", key, raw)
+	}
+	return nil
 }
 
 func validateAuth(name, raw string, creds *resolver.Set) error {
@@ -390,6 +425,7 @@ type blockInfo struct {
 	Auth     string
 	Endpoint string
 	Exec     string
+	Timeout  string
 }
 
 func (p Providers) blocks() []blockInfo {
@@ -401,7 +437,8 @@ func (p Providers) blocks() []blockInfo {
 	}
 	if p.Agy != nil {
 		blocks = append(blocks, blockInfo{
-			Name: "agy", Enabled: p.Agy.IsEnabled(), Icon: p.Agy.Icon, Exec: p.Agy.Exec,
+			Name: "agy", Enabled: p.Agy.IsEnabled(), Icon: p.Agy.Icon,
+			Exec: p.Agy.Exec, Timeout: p.Agy.Timeout,
 		})
 	}
 	if p.OpenCodeGo != nil {

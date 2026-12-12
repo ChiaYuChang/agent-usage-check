@@ -2,7 +2,10 @@ package agy
 
 import (
 	"context"
+	"errors"
 	"os"
+	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -154,5 +157,99 @@ func TestFetchUsageClassifiesFailures(t *testing.T) {
 	_, err = providerUnderTest.FetchUsage(t.Context())
 	if got := provider.StatusFrom(err).Code; got != provider.StatusParseFailed {
 		t.Errorf("parse failure = %q, want PARSE_FAILED (%v)", got, err)
+	}
+}
+
+// TestFetchUsageTimesOut pins the bound: agy verifies slowly, so a hung run must
+// end with a clear message rather than blocking the status bar forever.
+func TestFetchUsageTimesOut(t *testing.T) {
+	p, err := New(Options{Exec: "agy", Timeout: 50 * time.Millisecond})
+	if err != nil {
+		t.Fatal(err)
+	}
+	p.ExecCommand = func(ctx context.Context, _ string, _ ...string) ([]byte, error) {
+		<-ctx.Done()
+		return nil, ctx.Err()
+	}
+
+	_, err = p.FetchUsage(t.Context())
+	status := provider.StatusFrom(err)
+	if status.Code != provider.StatusExecFailed {
+		t.Fatalf("code = %q, want EXEC_FAILED", status.Code)
+	}
+	if !strings.Contains(status.Details, "did not answer within") {
+		t.Errorf("details = %q, want a timeout message", status.Details)
+	}
+	if !strings.Contains(status.Details, "providers.agy.timeout") {
+		t.Errorf("details = %q, should point at the setting to raise", status.Details)
+	}
+}
+
+func TestFetchUsageParentCancelIsNotATimeout(t *testing.T) {
+	p, err := New(Options{Exec: "agy", Timeout: time.Minute})
+	if err != nil {
+		t.Fatal(err)
+	}
+	p.ExecCommand = func(ctx context.Context, _ string, _ ...string) ([]byte, error) {
+		<-ctx.Done()
+		return nil, ctx.Err()
+	}
+
+	ctx, cancel := context.WithCancel(t.Context())
+	go func() {
+		time.Sleep(10 * time.Millisecond)
+		cancel()
+	}()
+
+	_, err = p.FetchUsage(ctx)
+	if !errors.Is(err, context.Canceled) {
+		t.Errorf("error = %v, want context.Canceled so a Ctrl+C is not reported as a timeout", err)
+	}
+}
+
+func TestNewTimeoutDefaults(t *testing.T) {
+	p, err := New(Options{Exec: "agy"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if p.timeout != DefaultTimeout {
+		t.Errorf("timeout = %s, want %s", p.timeout, DefaultTimeout)
+	}
+	if DefaultTimeout < time.Minute {
+		t.Errorf("DefaultTimeout = %s, too short for a provider that verifies slowly", DefaultTimeout)
+	}
+
+	if _, err := New(Options{Exec: "agy", Timeout: -time.Second}); err == nil {
+		t.Error("negative timeout accepted")
+	}
+}
+
+// TestTimeoutBoundsWallTime is the regression for a subtle failure: CommandContext
+// kills only the direct child, so a grandchild inheriting stdout kept reading the
+// pipe open and a 1s timeout took as long as the grandchild's sleep.
+func TestTimeoutBoundsWallTime(t *testing.T) {
+	script := filepath.Join(t.TempDir(), "slow-agy")
+	if err := os.WriteFile(script, []byte("#!/bin/sh\nsleep 5\n"), 0o700); err != nil {
+		t.Skipf("cannot write a script: %v", err)
+	}
+
+	p, err := New(Options{Exec: script, Timeout: 200 * time.Millisecond})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	start := time.Now()
+	_, err = p.FetchUsage(t.Context())
+	elapsed := time.Since(start)
+
+	status := provider.StatusFrom(err)
+	if status.Code != provider.StatusExecFailed || !strings.Contains(status.Details, "did not answer within") {
+		t.Fatalf("status = %+v, want the timeout message", status)
+	}
+
+	// Timeout plus WaitDelay plus slack: the point is that it is bounded at all.
+	limit := 200*time.Millisecond + execWaitDelay + time.Second
+	if elapsed > limit {
+		t.Errorf("took %s, want at most %s: the timeout is not bounding wall time", elapsed, limit)
 	}
 }

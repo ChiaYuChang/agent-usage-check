@@ -3,6 +3,7 @@ package agy
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"math"
 	"os/exec"
@@ -14,6 +15,11 @@ import (
 
 const (
 	DefaultBinaryPath = "agy"
+
+	// DefaultTimeout is deliberately long: agy performs its own verification,
+	// which can take minutes. It only bounds a hung process, so raising it costs a
+	// stalled status bar rather than a wrong answer.
+	DefaultTimeout = 2 * time.Minute
 )
 
 // Spec declares this provider's fixed identity. It needs no credential: the
@@ -50,10 +56,19 @@ type Provider struct {
 	BinaryPath  string
 	TargetGroup string
 	ExecCommand func(ctx context.Context, name string, args ...string) ([]byte, error)
+
+	timeout time.Duration
 }
+
+// execWaitDelay bounds how long we wait for the output pipe after the process has
+// been killed. CommandContext kills only the direct child, so a grandchild that
+// inherited stdout keeps the pipe open; without this the timeout would not bound
+// the wall time at all.
+const execWaitDelay = 2 * time.Second
 
 func defaultExecCommand(ctx context.Context, name string, args ...string) ([]byte, error) {
 	cmd := exec.CommandContext(ctx, name, args...)
+	cmd.WaitDelay = execWaitDelay
 	return cmd.Output()
 }
 
@@ -62,6 +77,8 @@ func defaultExecCommand(ctx context.Context, name string, args ...string) ([]byt
 type Options struct {
 	Exec  string
 	Group string
+	// Timeout bounds one run. Zero selects DefaultTimeout.
+	Timeout time.Duration
 }
 
 // New validates its inputs so a half-built provider fails here rather than on
@@ -70,10 +87,17 @@ func New(opts Options) (*Provider, error) {
 	if opts.Exec == "" {
 		opts.Exec = DefaultBinaryPath
 	}
+	if opts.Timeout < 0 {
+		return nil, fmt.Errorf("agy: timeout must not be negative, got %s", opts.Timeout)
+	}
+	if opts.Timeout == 0 {
+		opts.Timeout = DefaultTimeout
+	}
 	return &Provider{
 		BinaryPath:  opts.Exec,
 		TargetGroup: opts.Group,
 		ExecCommand: defaultExecCommand,
+		timeout:     opts.Timeout,
 	}, nil
 }
 
@@ -110,7 +134,7 @@ func parseBucket(b bucketData, now time.Time) *provider.Window {
 }
 
 func (p *Provider) FetchUsage(ctx context.Context) (*provider.UsageStatus, error) {
-	// New normalises BinaryPath, so no second default is needed here.
+	// New normalises BinaryPath and the timeout, so no second default is needed.
 	bin := p.BinaryPath
 
 	execFn := p.ExecCommand
@@ -118,8 +142,23 @@ func (p *Provider) FetchUsage(ctx context.Context) (*provider.UsageStatus, error
 		execFn = defaultExecCommand
 	}
 
-	output, err := execFn(ctx, bin, "-p", "/usage", "-output-format", "json")
+	attempt, cancel := context.WithTimeout(ctx, p.timeout)
+	defer cancel()
+
+	output, err := execFn(attempt, bin, "-p", "/usage", "-output-format", "json")
 	if err != nil {
+		switch {
+		case errors.Is(ctx.Err(), context.Canceled):
+			// The caller gave up (Ctrl+C): not a provider failure.
+			return nil, ctx.Err()
+		case errors.Is(attempt.Err(), context.DeadlineExceeded):
+			return nil, &provider.Status{
+				Code: provider.StatusExecFailed,
+				Details: fmt.Sprintf(
+					"%s did not answer within %s; raise providers.agy.timeout if it needs longer",
+					bin, p.timeout),
+			}
+		}
 		return nil, &provider.Status{
 			Code:    provider.StatusExecFailed,
 			Details: fmt.Sprintf("failed to execute %s: %v", bin, err),

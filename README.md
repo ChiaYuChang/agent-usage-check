@@ -184,6 +184,19 @@ providers:
     #    ~/.nix-profile/bin/agy            # standalone home-manager
 ```
 
+A run is bounded by `providers.agy.timeout` (default `2m`), which is far longer
+than the 15 s HTTP timeout because `agy` performs its own verification and can
+take minutes. The bound is the timeout plus a 2 s grace period used to close the
+output pipe, so a grandchild process holding it cannot extend the run. Raise the
+timeout if a run legitimately needs longer; the failure is then a message naming
+the setting rather than a stall:
+
+```yaml
+providers:
+  agy:
+    timeout: 5m
+```
+
 A missing `agy` affects only that provider: one run uses one provider, so the
 others keep working.
 
@@ -196,6 +209,7 @@ rather than a lookup error. The two messages tell you which half is broken:
 | --- | --- |
 | `exec: "agy": executable file not found in $PATH` | the lookup failed — set an absolute `exec` or fix `PATH` |
 | `exit status 1` | `agy` ran and gave up — usually its own environment or a broken login |
+| `agy did not answer within 2m; raise providers.agy.timeout` | the timeout fired |
 
 `codex` is a different story. Nothing executes it, but it is what *writes and
 refreshes* `$HOME/.codex/auth.json`, and an access token expires. A machine that
@@ -233,6 +247,7 @@ providers:
     icon: ""
     exec: agy                     # contains "/" -> must be absolute, else PATH
     group: ""
+    timeout: 2m                   # one run; leave generous, agy verifies slowly
 
   opencode-go:
     enabled: true
@@ -254,6 +269,7 @@ providers:
 | `providers.*.auth` | ref | `""` |
 | `providers.agy.exec` | string | `agy` |
 | `providers.agy.group` | string | `""` |
+| `providers.agy.timeout` | duration | `2m` |
 | `providers.opencode-go.endpoint` | URL | the public OpenCode Go endpoint |
 
 ### Example configurations
