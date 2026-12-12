@@ -110,10 +110,8 @@ func parseBucket(b bucketData, now time.Time) *provider.Window {
 }
 
 func (p *Provider) FetchUsage(ctx context.Context) (*provider.UsageStatus, error) {
+	// New normalises BinaryPath, so no second default is needed here.
 	bin := p.BinaryPath
-	if bin == "" {
-		bin = DefaultBinaryPath
-	}
 
 	execFn := p.ExecCommand
 	if execFn == nil {
