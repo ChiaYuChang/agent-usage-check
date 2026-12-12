@@ -48,4 +48,14 @@ func TestEffectiveVersion(t *testing.T) {
 	if got, want := effectiveVersion(), strings.TrimSpace(embeddedVersion); got != want {
 		t.Errorf("blank override = %q, want the embedded %q", got, want)
 	}
+
+	// With neither an override nor an embedded value the binary reports "dev", which
+	// is what a build outside the normal path produces.
+	version = ""
+	embedded := embeddedVersion
+	embeddedVersion = ""
+	t.Cleanup(func() { embeddedVersion = embedded })
+	if got := effectiveVersion(); got != "dev" {
+		t.Errorf("effectiveVersion() with no version = %q, want dev", got)
+	}
 }

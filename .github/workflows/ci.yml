@@ -2,7 +2,7 @@ name: CI
 
 on:
   push:
-    branches: [ main ]
+    branches: [ main, dev ]
   pull_request:
     branches: [ main ]
 
@@ -41,8 +41,29 @@ jobs:
       - name: Run unit, integration and e2e tests
         run: go test -v ./...
 
+      # The resolver's FIFO handling, the agy timeout and the e2e child process all
+      # involve goroutines or subprocesses, so the race detector runs the whole suite.
+      - name: Run tests with the race detector
+        run: go test -race ./...
+
       - name: Run go vet
         run: go vet ./...
+
+  nix:
+    name: Nix package
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Nix
+        uses: cachix/install-nix-action@v32
+
+      # This is the only job that exercises default.nix, flake.nix and the
+      # home-manager module. It also fails when a new file was not committed: the
+      # flake source only contains tracked files.
+      - name: Build the package and run its checks
+        run: nix build .#default -L
 
   secrets:
     name: Secret scan
