@@ -45,6 +45,11 @@ As an overlay, so `pkgs.agent-usage-check` resolves:
 }
 ```
 
+The package builds from source, so it works on any system with Go 1.27 in nixpkgs rather
+than only the two platforms with release archives. Its version comes from `cmd/VERSION`:
+that equals a release tag only because the release refuses a tag that disagrees with the
+file, so a build from an unreleased commit reports the version that commit will become.
+
 ### Home-manager
 
 The module installs the package and writes
