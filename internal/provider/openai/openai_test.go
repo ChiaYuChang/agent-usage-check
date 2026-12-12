@@ -252,3 +252,85 @@ func TestDefaultClientRefusesRedirect(t *testing.T) {
 		t.Errorf("the default client followed a redirect (%d requests reached the target)", redirected)
 	}
 }
+
+// TestCredentialFormsAccepted pins what providers.openai.auth and
+// $OPENAI_ACCESS_TOKEN may contain. A JSON document is one option, not the only
+// one: a bare access token works, which is what a token handed out by tooling or
+// held in a secret store usually is.
+func TestCredentialFormsAccepted(t *testing.T) {
+	accepted := map[string]string{
+		"bare token":            "eyJhbGciOiJSUzI1NiJ9.bare-access-token",
+		"padded bare token":     "  eyJhbGciOiJSUzI1NiJ9.bare-access-token  ",
+		"quoted token":          `"eyJhbGciOiJSUzI1NiJ9.quoted-token"`,
+		"auth.json document":    `{"tokens":{"access_token":"from-json","refresh_token":"ignored"}}`,
+		"multiline auth.json":   "{\n  \"tokens\": {\n    \"access_token\": \"from-multiline\"\n  }\n}\n",
+		"BOM-prefixed document": "\xef\xbb\xbf{\"tokens\":{\"access_token\":\"from-bom\"}}",
+	}
+
+	for name, raw := range accepted {
+		token, err := provider.TokenOrJSON([]byte(raw), ParseToken)
+		if err != nil {
+			t.Errorf("%s: %v", name, err)
+			continue
+		}
+		switch name {
+		case "auth.json document":
+			if token.Raw() != "from-json" {
+				t.Errorf("%s: token = %q", name, token.Raw())
+			}
+		case "multiline auth.json":
+			if token.Raw() != "from-multiline" {
+				t.Errorf("%s: token = %q", name, token.Raw())
+			}
+		case "BOM-prefixed document":
+			if token.Raw() != "from-bom" {
+				t.Errorf("%s: token = %q", name, token.Raw())
+			}
+		default:
+			if token.Raw() != "eyJhbGciOiJSUzI1NiJ9.bare-access-token" && token.Raw() != "eyJhbGciOiJSUzI1NiJ9.quoted-token" {
+				t.Errorf("%s: token = %q", name, token.Raw())
+			}
+		}
+	}
+
+	rejected := map[string]string{
+		"document without a token": `{"unexpected":"value"}`,
+		"refresh token only":       `{"tokens":{"refresh_token":"secret"}}`,
+		"truncated document":       `{"tokens":{"access_token":"x"`,
+	}
+	for name, raw := range rejected {
+		if token, err := provider.TokenOrJSON([]byte(raw), ParseToken); err == nil {
+			t.Errorf("%s: accepted as a token: %q", name, token.Raw())
+		}
+	}
+}
+
+// TestBareTokenIsSentAsBearer proves the accepted form reaches the wire unchanged.
+func TestBareTokenIsSentAsBearer(t *testing.T) {
+	const bare = "eyJhbGciOiJSUzI1NiJ9.bare-access-token"
+
+	var got string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		got = r.Header.Get("Authorization")
+		w.Header().Set("Content-Type", "application/json")
+		w.Write([]byte(`{"rate_limit":{"primary_window":{"remaining_percent":42}}}`))
+	}))
+	defer server.Close()
+
+	token, err := provider.TokenOrJSON([]byte(bare), ParseToken)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p, err := New(Options{Token: token, HTTP: server.Client()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	p.usageEndpoint = server.URL + "/usage"
+
+	if _, err := p.FetchUsage(t.Context()); err != nil {
+		t.Fatalf("FetchUsage: %v", err)
+	}
+	if got != "Bearer "+bare {
+		t.Errorf("Authorization = %q, want Bearer %s", got, bare)
+	}
+}

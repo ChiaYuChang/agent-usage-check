@@ -320,9 +320,39 @@ A provider resolves its credential in this order:
 | `openai` | `OPENAI_ACCESS_TOKEN` | ChatGPT/Codex OAuth access token (`tokens.access_token`), **not** an `sk-` API key |
 | `agy` | *(none)* | The binary carries its own session |
 
-Both JSON credential documents and bare tokens are accepted: an
-`opencode auth.json` or Codex `auth.json` is parsed, and anything that is not
-JSON is used as a token.
+A credential may be written in either form, and the form is detected
+automatically:
+
+- **a JSON document** — an `opencode auth.json` or a Codex `auth.json`; only the
+  token inside is used and the rest of the file is never sent anywhere. A
+  document that does not match the provider's schema is an error rather than
+  being passed along.
+- **a bare token** — used verbatim. Surrounding whitespace is trimmed, a quoted
+  value such as `"…"` is unwrapped, and a UTF-8 BOM is ignored.
+
+So all of these configure the same OpenAI credential:
+
+```yaml
+providers:
+  openai:
+    auth: file:///home/USER/.codex/auth.json     # the Codex document
+```
+
+```yaml
+providers:
+  openai:
+    auth: file:///run/secrets/openai-access-token   # a file holding just the token
+```
+
+```yaml
+providers:
+  openai:
+    auth: text://eyJhbGciOiJSUzI1NiJ9…              # the token itself
+```
+
+```bash
+export OPENAI_ACCESS_TOKEN='eyJhbGciOiJSUzI1NiJ9…'   # no config entry needed
+```
 
 Environment variable names are compile-time constants and cannot be configured.
 `env://` is intentionally not a supported scheme.
