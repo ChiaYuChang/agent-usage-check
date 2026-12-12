@@ -683,6 +683,31 @@ nix build .#default              # package, and its checkPhase runs every Go tes
 nix flake check                  # evaluates outputs; see the note about --all-systems
 ```
 
+### Releasing
+
+`main` and the tag are two separate pushes, with CI green in between. That ordering is
+what makes the release trustworthy; `release.yml` also refuses to publish when its own
+`verify` job fails, so an out-of-order push cannot publish a broken commit.
+
+```bash
+# 1. bump the version as its own commit
+echo '2.0.0' > cmd/VERSION
+jj commit -m 'release!: 2.0.0'
+
+# 2. push the commit and wait for CI
+jj git fetch
+jj git push --bookmark main
+gh run watch
+
+# 3. only then push the tag
+git tag v2.0.0
+jj git push --tag v2.0.0
+```
+
+`release.yml` runs `verify` (formatting, tidy, tests, vet) → `build` (two targets) →
+`publish`. Never reuse a version number: if a release is wrong, cut `2.0.1` instead of
+retagging, because the old archive may already have been downloaded.
+
 ### Version
 
 The version lives in exactly one file, `cmd/VERSION`:

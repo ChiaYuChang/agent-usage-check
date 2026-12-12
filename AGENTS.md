@@ -42,7 +42,8 @@ Do not change these without an explicit request.
 - The config schema lives only in Go (`KnownFields`). The Nix module passes `settings`
   through untyped on purpose.
 - The version lives only in `cmd/VERSION`: it is embedded, read by `default.nix`,
-  and compared with the release tag.
+  and compared with the release tag. Bumping it is its own commit, pushed before the
+  tag, so CI runs on the commit that will be published.
 
 ## Credentials
 

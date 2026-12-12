@@ -15,8 +15,47 @@ permissions:
   contents: write
 
 jobs:
+  # Nothing used to check the code a tag points at: the tag could name a commit whose
+  # tests failed and the release would still publish. This gate mirrors CI, so the
+  # checks that protect every commit also protect what gets published.
+  verify:
+    name: Verify before publishing
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v4
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          check-latest: true
+
+      - name: Check formatting
+        run: |
+          set -eu
+          unformatted="$(gofmt -l cmd internal e2e)"
+          if [ -n "${unformatted}" ]; then
+            echo "Unformatted files:" >&2
+            echo "${unformatted}" >&2
+            exit 1
+          fi
+
+      - name: Check module files are tidy
+        run: |
+          set -eu
+          go mod tidy
+          git diff --exit-code -- go.mod go.sum
+
+      - name: Run tests and vet
+        run: |
+          set -eu
+          go test ./...
+          go vet ./...
+
   build:
     name: Build ${{ matrix.os }}/${{ matrix.arch }}
+    needs: verify
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
