@@ -262,7 +262,25 @@ func resolveCredential(ctx context.Context, cfg *config.Config, spec provider.Sp
 		if value := strings.TrimSpace(os.Getenv(spec.EnvKey)); value != "" {
 			return secret.Secret(value), nil
 		}
+
+		// The upstream CLI's own file is a convenience, not a requirement: it is
+		// used when it exists and skipped silently when it does not.
+		if spec.DefaultPath != nil {
+			if path := spec.DefaultPath(); path != "" {
+				if _, statErr := os.Stat(path); statErr == nil {
+					credential, err := creds.ResolveString(ctx, file.Scheme+"://"+path)
+					if err != nil {
+						return "", fmt.Errorf("providers.%s.auth (default location %s): %w", spec.Name, path, err)
+					}
+					return credential, nil
+				}
+			}
+		}
+
 		details := fmt.Sprintf("no credentials: set providers.%s.auth or $%s", spec.Name, spec.EnvKey)
+		if path := defaultPath(spec); path != "" {
+			details += fmt.Sprintf(", or create %s", path)
+		}
 		if spec.CredentialDesc != "" {
 			details += " (needs " + spec.CredentialDesc + ")"
 		}
@@ -271,4 +289,12 @@ func resolveCredential(ctx context.Context, cfg *config.Config, spec provider.Sp
 
 	// The provider needs no credential at all.
 	return "", nil
+}
+
+// defaultPath reports the provider's conventional credential file, if any.
+func defaultPath(spec provider.Spec) string {
+	if spec.DefaultPath == nil {
+		return ""
+	}
+	return spec.DefaultPath()
 }

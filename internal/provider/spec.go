@@ -13,4 +13,9 @@ type Spec struct {
 	// CredentialDesc explains what kind of credential the provider expects, so
 	// a "no credentials found" error can tell the user what to supply.
 	CredentialDesc string
+	// DefaultPath locates the credential file written by the upstream CLI, or
+	// returns "" when there is none. It is a convenience fallback only: the file
+	// is read when it exists, and its absence is not an error. Nil means the
+	// provider has no conventional location.
+	DefaultPath func() string
 }

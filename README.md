@@ -317,7 +317,7 @@ A provider resolves its credential in this order:
 | Provider | Environment variable | Credential |
 | --- | --- | --- |
 | `opencode-go` | `OPENCODE_API_KEY` | OpenCode Zen / Go API key |
-| `openai` | `OPENAI_ACCESS_TOKEN` | ChatGPT/Codex OAuth access token (`tokens.access_token`), **not** an `sk-` API key |
+| `openai` | `OPENAI_ACCESS_TOKEN` | ChatGPT/Codex OAuth access token (`tokens.access_token`), **not** an `sk-` API key. Default location `$HOME/.codex/auth.json` |
 | `agy` | *(none)* | The binary carries its own session |
 
 A credential may be written in either form, and the form is detected
@@ -330,16 +330,40 @@ automatically:
 - **a bare token** — used verbatim. Surrounding whitespace is trimmed, a quoted
   value such as `"…"` is unwrapped, and a UTF-8 BOM is ignored.
 
-#### Which value, and where it comes from
+#### openai: auth.json only, never an API key
 
-For `openai`, the *value* has to be the Codex OAuth access token — the long
-`eyJ…` string under `tokens.access_token` in `~/.codex/auth.json`. That endpoint is
-ChatGPT's backend, which rejects API keys: an `sk-…` value is refused locally with
-a message naming the expected credential, rather than spending a request to get a
-401. `OPENCODE_API_KEY`-style console keys do not apply here either.
+The `openai` provider talks to ChatGPT's backend, which accepts **only** the Codex
+OAuth access token — the long `eyJ…` string under `tokens.access_token` in
+`$HOME/.codex/auth.json`. Nothing else works:
 
-How you *supply* it is independent of which value it is. All of these configure the
-same credential:
+- an `sk-…` API key is refused locally, before any request, with a message naming
+  the expected credential;
+- console keys such as `OPENCODE_API_KEY` do not apply here either.
+
+**Default location: `$HOME/.codex/auth.json`.** When `providers.openai.auth` and
+`$OPENAI_ACCESS_TOKEN` are both unset, that file is used if it exists, and skipped
+silently if it does not. With no configuration at all, `openai` therefore works on
+a machine where the Codex CLI has signed in:
+
+```yaml
+providers:
+  openai: { }
+```
+
+The file is read through the same `file://` path as an explicit reference, so the
+64 KiB cap and the regular-file check still apply.
+
+Resolution order:
+
+1. `providers.openai.auth`
+2. `$OPENAI_ACCESS_TOKEN`
+3. `$HOME/.codex/auth.json`, if it exists
+4. an error naming all three
+
+Preferring the file over a copy has a practical benefit: **an access token expires,
+and the Codex CLI is what refreshes it.** `auth.json` stays current; a copied token
+goes stale. All of these supply the same credential, and the first is the one that
+keeps working:
 
 ```yaml
 providers:
@@ -363,10 +387,8 @@ providers:
 export OPENAI_ACCESS_TOKEN='eyJhbGciOiJSUzI1NiJ9…'   # no config entry needed
 ```
 
-Copying the token out has one consequence worth knowing: **an access token expires,
-and the Codex CLI is what refreshes it.** Pointing `auth` at `auth.json` keeps
-working across refreshes; a copy in `text://` or in a token file goes stale and has
-to be re-copied. Prefer the document unless you have a reason not to.
+The last two options copy the token out, which means re-copying it whenever it
+expires.
 
 Environment variable names are compile-time constants and cannot be configured.
 `env://` is intentionally not a supported scheme.

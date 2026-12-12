@@ -12,8 +12,10 @@ import (
 	"strings"
 	"testing"
 
+	"agent-usage-check/internal/config"
 	"agent-usage-check/internal/formatter"
 	"agent-usage-check/internal/provider"
+	"agent-usage-check/internal/provider/openai"
 )
 
 func writeConfigFile(t *testing.T, body string) string {
@@ -320,5 +322,120 @@ func TestRunDoesNotLeakRedirectCredentials(t *testing.T) {
 	status, ok := document["status"].(map[string]any)
 	if !ok || status["code"] != "NETWORK_ERROR" {
 		t.Errorf("status = %v, want NETWORK_ERROR", document["status"])
+	}
+}
+
+// TestResolveCredentialUsesOpenAIDefaultPath covers the conventional location:
+// openai falls back to $HOME/.codex/auth.json when auth and the environment are
+// both unset, which is the Codex CLI's own file and stays current across the
+// refreshes it performs.
+func TestResolveCredentialUsesOpenAIDefaultPath(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("OPENAI_ACCESS_TOKEN", "")
+
+	dir := filepath.Join(home, ".codex")
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	document := `{"tokens":{"access_token":"from-default-path","refresh_token":"ignored"}}`
+	if err := os.WriteFile(filepath.Join(dir, "auth.json"), []byte(document), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	creds, err := newCredentialSet()
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg := config.Default()
+	cfg.Providers = config.Providers{OpenAI: &config.OpenAI{}}
+
+	// The raw document is returned; build() runs the provider's parser on it.
+	credential, err := resolveCredential(t.Context(), &cfg, openai.Spec, creds)
+	if err != nil {
+		t.Fatalf("resolveCredential() = %v", err)
+	}
+	if !strings.Contains(credential.Raw(), "from-default-path") {
+		t.Errorf("credential = %q", credential.Raw())
+	}
+
+	token, err := provider.TokenOrJSON([]byte(credential.Raw()), openai.ParseToken)
+	if err != nil {
+		t.Fatalf("TokenOrJSON: %v", err)
+	}
+	if token.Raw() != "from-default-path" {
+		t.Errorf("token = %q, want only the access token", token.Raw())
+	}
+}
+
+func TestResolveCredentialPrecedenceOverDefaultPath(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	dir := filepath.Join(home, ".codex")
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "auth.json"), []byte(`{"tokens":{"access_token":"from-file"}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	creds, err := newCredentialSet()
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg := config.Default()
+	cfg.Providers = config.Providers{OpenAI: &config.OpenAI{}}
+
+	t.Run("environment wins", func(t *testing.T) {
+		t.Setenv("OPENAI_ACCESS_TOKEN", "from-env")
+		credential, err := resolveCredential(t.Context(), &cfg, openai.Spec, creds)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if credential.Raw() != "from-env" {
+			t.Errorf("credential = %q, want from-env", credential.Raw())
+		}
+	})
+
+	t.Run("config wins", func(t *testing.T) {
+		t.Setenv("OPENAI_ACCESS_TOKEN", "from-env")
+		explicit := cfg
+		explicit.Providers = config.Providers{OpenAI: &config.OpenAI{Auth: "text://from-config"}}
+		credential, err := resolveCredential(t.Context(), &explicit, openai.Spec, creds)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if credential.Raw() != "from-config" {
+			t.Errorf("credential = %q, want from-config", credential.Raw())
+		}
+	})
+}
+
+// TestResolveCredentialMissingDefaultPathIsAnError keeps the convenience honest:
+// with nothing configured and no file on disk, the error names every source.
+func TestResolveCredentialMissingDefaultPathIsAnError(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("OPENAI_ACCESS_TOKEN", "")
+
+	creds, err := newCredentialSet()
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg := config.Default()
+	cfg.Providers = config.Providers{OpenAI: &config.OpenAI{}}
+
+	_, err = resolveCredential(t.Context(), &cfg, openai.Spec, creds)
+	if err == nil {
+		t.Fatal("expected an error")
+	}
+	status := provider.StatusFrom(err)
+	if status.Code != provider.StatusConfigError {
+		t.Errorf("code = %q, want CONFIG_ERROR", status.Code)
+	}
+	for _, want := range []string{"providers.openai.auth", "$OPENAI_ACCESS_TOKEN", ".codex/auth.json"} {
+		if !strings.Contains(status.Details, want) {
+			t.Errorf("details = %q, missing %q", status.Details, want)
+		}
 	}
 }

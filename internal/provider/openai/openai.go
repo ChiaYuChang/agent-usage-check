@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"os"
+	"path/filepath"
 	"strings"
 	"time"
 
@@ -22,6 +24,15 @@ var Spec = provider.Spec{
 	Name:           "openai",
 	EnvKey:         "OPENAI_ACCESS_TOKEN",
 	CredentialDesc: "ChatGPT/Codex OAuth access token (tokens.access_token from auth.json), not an sk- API key",
+	// The Codex CLI's own credential file. Reading it keeps the token current
+	// across the refreshes that CLI performs.
+	DefaultPath: func() string {
+		home, err := os.UserHomeDir()
+		if err != nil {
+			return ""
+		}
+		return filepath.Join(home, ".codex", "auth.json")
+	},
 }
 
 type authFile struct {

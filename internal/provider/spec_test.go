@@ -21,7 +21,14 @@ var envKeyPattern = regexp.MustCompile(`^[A-Z_][A-Z0-9_]*$`)
 // The mapping from Spec.Name to a providers.<name> YAML key is guarded by
 // cmd/registry_test.go, which decodes real YAML; a hard-coded name set here
 // would stay green even if a yaml tag were renamed.
-func specs() map[provider.Spec]provider.Provider {
+type pair struct {
+	spec provider.Spec
+	impl provider.Provider
+}
+
+// specs pairs each declared Spec with the provider it must describe. A slice, not
+// a map: Spec carries a function field and is therefore not comparable.
+func specs() []pair {
 	client := &http.Client{}
 	oai, err := openai.New(openai.Options{Token: "token", HTTP: client})
 	if err != nil {
@@ -35,17 +42,18 @@ func specs() map[provider.Spec]provider.Provider {
 	if err != nil {
 		panic(err)
 	}
-	return map[provider.Spec]provider.Provider{
-		openai.Spec:     oai,
-		agy.Spec:        antigravity,
-		opencodego.Spec: ocg,
+	return []pair{
+		{openai.Spec, oai},
+		{agy.Spec, antigravity},
+		{opencodego.Spec, ocg},
 	}
 }
 
 func TestSpecInvariants(t *testing.T) {
 	seen := make(map[string]bool)
 
-	for spec, impl := range specs() {
+	for _, item := range specs() {
+		spec, impl := item.spec, item.impl
 		if spec.Name == "" {
 			t.Fatal("Spec.Name is empty")
 		}
