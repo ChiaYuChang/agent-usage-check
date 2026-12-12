@@ -304,7 +304,8 @@ func (c *Config) validateProviders(creds *resolver.Set) error {
 func validateDuration(key, raw string) error {
 	parsed, err := time.ParseDuration(raw)
 	if err != nil {
-		return fmt.Errorf("%s: %w", key, err)
+		// Naming the shape matters: from Nix an int such as 300 arrives as "300".
+		return fmt.Errorf("%s: %w (want a duration with a unit, such as \"2m\")", key, err)
 	}
 	if parsed <= 0 {
 		return fmt.Errorf("%s: must be greater than zero, got %q", key, raw)

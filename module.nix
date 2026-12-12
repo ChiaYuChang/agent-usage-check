@@ -61,6 +61,8 @@ in
             agy = {
               icon = "";
               exec = "agy";
+              # agy verifies on its own side and can be slow; this is the default.
+              timeout = "2m";
             };
           };
         }

@@ -95,6 +95,7 @@ world-readable. Point `auth` at a file instead — `sops-nix`:
       providers = {
         opencode-go.auth = "file://${config.sops.secrets.opencode-go.path}";
         agy.exec = "/run/current-system/sw/bin/agy";
+        agy.timeout = "5m";   # default 2m; agy can be slow to verify
       };
     };
   };
