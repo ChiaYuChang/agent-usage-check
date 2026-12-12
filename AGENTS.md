@@ -34,8 +34,9 @@ Do not change these without an explicit request.
 - JSON: `display.mode` selects exactly one of `usage`/`remaining`; arrays are never
   `null`; each element carries `reset` for the windows it knows, as a duration when
   `display.reset` is `relative` (default) or as RFC3339 UTC when it is `absolute`;
-  a rolling window at 0% used has no reset (its timer has not started) while a
-  calendar window — opencode's `1m` — always keeps one;
+  a window that counts from first use (`5h` rolling, `1w` weekly — the same
+  mechanism) has no reset at 0% used, while a calendar window (opencode's `1m`,
+  tied to the billing date) always keeps one;
   `group` appears only when there are several groups; `status` is always present.
   A redirect is an error and transport diagnostics never echo the URL.
 - The config schema lives only in Go (`KnownFields`). The Nix module passes `settings`

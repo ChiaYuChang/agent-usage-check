@@ -544,7 +544,9 @@ not "missing data".
 
 The exception is a **calendar window**: `opencode-go`'s `1m` ends on the billing
 date of the subscription, not on first use, so it keeps its reset even at 0% used.
-Only rolling windows (`5h`, `1w`) can lose it.
+`5h` (rolling) and `1w` (weekly) are the same mechanism — both count from first
+use — so both can lose it; `1m` is the only one that cannot. In practice a weekly
+window is rarely left completely unused, but when it is, the rule is the same.
 
 `status.code` is one of `OK`, `UNAUTHORIZED`, `FORBIDDEN`, `RATE_LIMITED`,
 `NOT_FOUND`, `UPSTREAM_ERROR`, `NETWORK_ERROR`, `EXEC_FAILED`, `PARSE_FAILED`,

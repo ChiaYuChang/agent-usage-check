@@ -65,8 +65,12 @@ func TestFetchUsage(t *testing.T) {
 	if ok && !monthly.Calendar {
 		t.Error("the monthly window must be marked as a billing period")
 	}
-	if rolling, ok := st.Groups[0].Windows["rolling"]; ok && rolling.Calendar {
-		t.Error("the rolling window must not be marked as a billing period")
+	// Only the monthly window follows a billing date; the rolling and weekly windows
+	// are the same mechanism, both counting from first use.
+	for _, key := range []string{"rolling", "weekly"} {
+		if window, ok := st.Groups[0].Windows[key]; ok && window.Calendar {
+			t.Errorf("%s must not be marked as a billing period", key)
+		}
 	}
 	if !ok {
 		t.Fatalf("Groups[0].Windows missing monthly: %v", st.Groups[0].Windows)
