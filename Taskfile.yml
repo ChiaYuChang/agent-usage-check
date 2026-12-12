@@ -328,7 +328,16 @@ tasks:
 
   release:
     desc: Push main, wait for CI on that commit, tag it, and push the tag
+    silent: true
     cmds:
+      # The steps are silent so a run prints only what it is doing; this is the plan.
+      - |
+        set -eu
+        echo "releasing {{.VERSION}} from $(git rev-parse --short {{.REV}})"
+        echo "  1/4 push main (skipped if origin already has this commit)"
+        echo "  2/4 wait for CI on this commit; stop if any job fails"
+        echo "  3/4 create tag v{{.VERSION}}"
+        echo "  4/4 push the tag"
       - task: release:preflight
       - task: release:push-main
       - task: release:wait-ci
