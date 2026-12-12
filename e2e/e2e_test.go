@@ -179,7 +179,10 @@ func TestE2ESuccessAgainstLocalServer(t *testing.T) {
 			t.Errorf("Authorization = %q", got)
 		}
 		w.Header().Set("Content-Type", "application/json")
-		w.Write([]byte(`{"usage":{"rolling":{"percent":12},"weekly":{"percent":34},"monthly":{"percent":56}}}`))
+		w.Write([]byte(`{"usage":{
+			"rolling":{"percent":12,"resetsAt":"2026-12-12T09:29:20Z"},
+			"weekly":{"percent":34,"resetsAt":"2026-12-14T00:00:00Z"},
+			"monthly":{"percent":56,"resetsAt":"2027-01-10T09:42:56Z"}}}`))
 	}))
 	defer server.Close()
 
@@ -212,6 +215,15 @@ func TestE2ESuccessAgainstLocalServer(t *testing.T) {
 	}
 	if strings.Contains(stdout, "test-token") {
 		t.Error("stdout leaked the credential")
+	}
+
+	// Reset times reach the JSON; they used to be dropped while --details showed them.
+	for _, want := range []string{
+		`"reset":{"5h":"2026-12-12T09:29:20Z","1w":"2026-12-14T00:00:00Z","monthly":"2027-01-10T09:42:56Z"}`,
+	} {
+		if !strings.Contains(stdout, want) {
+			t.Errorf("stdout is missing the reset block:\n%s", stdout)
+		}
 	}
 }
 

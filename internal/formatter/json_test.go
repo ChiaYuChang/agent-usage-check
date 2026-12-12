@@ -313,3 +313,84 @@ func TestNewJSONSkipsWindowsWithoutPercentages(t *testing.T) {
 		t.Errorf("status missing: %s", got)
 	}
 }
+
+// TestNewJSONProjectsResetTimestamps covers the gap this closed: the detail report
+// showed "Reset in:", while the JSON dropped the information entirely.
+func TestNewJSONProjectsResetTimestamps(t *testing.T) {
+	fiveHourReset := time.Date(2026, time.December, 12, 9, 29, 20, 0, time.UTC)
+	weeklyReset := time.Date(2026, time.December, 14, 0, 0, 0, 0, time.UTC)
+
+	st := &provider.UsageStatus{
+		Provider: "opencode-go",
+		Primary: &provider.Window{
+			RemainingPercent: intPtr(97),
+			ResetTime:        &fiveHourReset,
+		},
+		Secondary: &provider.Window{
+			RemainingPercent: intPtr(90),
+			ResetTime:        &weeklyReset,
+		},
+		Groups: []provider.Group{{
+			Name: "OpenCode Go",
+			Windows: map[string]*provider.Window{
+				"5h": {RemainingPercent: intPtr(97), ResetTime: &fiveHourReset},
+				"1w": {RemainingPercent: intPtr(90), ResetTime: &weeklyReset},
+			},
+		}},
+	}
+
+	out := NewJSON("opencode-go", st, provider.OK(), DisplayOptions{Mode: "remaining"})
+	if out.Remaining[0].Reset == nil {
+		t.Fatalf("no reset projected: %+v", out.Remaining[0])
+	}
+	if got := *out.Remaining[0].Reset.FiveH; got != "2026-12-12T09:29:20Z" {
+		t.Errorf("5h reset = %q", got)
+	}
+	if got := *out.Remaining[0].Reset.Weekly; got != "2026-12-14T00:00:00Z" {
+		t.Errorf("1w reset = %q", got)
+	}
+	if out.Remaining[0].Reset.Monthly != nil {
+		t.Error("a window with no reset time must be omitted")
+	}
+
+	// The used projection carries the same information.
+	used := NewJSON("opencode-go", st, provider.OK(), DisplayOptions{Mode: "used"})
+	if used.Usage[0].Reset == nil || *used.Usage[0].Reset.FiveH != "2026-12-12T09:29:20Z" {
+		t.Errorf("used projection lost the reset: %+v", used.Usage[0].Reset)
+	}
+
+	blob := marshal(t, out)
+	if !strings.Contains(blob, `"reset":{"5h":"2026-12-12T09:29:20Z","1w":"2026-12-14T00:00:00Z"}`) {
+		t.Errorf("output = %s", blob)
+	}
+}
+
+// TestNewJSONNormalisesResetToUTC keeps the output independent of the machine zone.
+func TestNewJSONNormalisesResetToUTC(t *testing.T) {
+	zone := time.FixedZone("UTC+8", 8*3600)
+	reset := time.Date(2026, time.December, 12, 17, 29, 20, 0, zone)
+
+	st := &provider.UsageStatus{
+		Primary: &provider.Window{RemainingPercent: intPtr(50), ResetTime: &reset},
+	}
+	out := NewJSON("openai", st, provider.OK(), DisplayOptions{Mode: "remaining"})
+	if got := *out.Remaining[0].Reset.FiveH; got != "2026-12-12T09:29:20Z" {
+		t.Errorf("reset = %q, want the same instant in UTC", got)
+	}
+}
+
+func TestNewJSONOmitsResetWhenUnknown(t *testing.T) {
+	zero := time.Time{}
+	st := &provider.UsageStatus{
+		Primary: &provider.Window{RemainingPercent: intPtr(50), ResetTime: &zero},
+	}
+	out := NewJSON("openai", st, provider.OK(), DisplayOptions{Mode: "remaining"})
+
+	blob := marshal(t, out)
+	if strings.Contains(blob, `"reset"`) {
+		t.Errorf("a zero reset time produced a reset object: %s", blob)
+	}
+	if strings.Contains(blob, "null") {
+		t.Errorf("output contains null: %s", blob)
+	}
+}

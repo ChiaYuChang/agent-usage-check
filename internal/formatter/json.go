@@ -1,6 +1,10 @@
 package formatter
 
-import "agent-usage-check/internal/provider"
+import (
+	"time"
+
+	"agent-usage-check/internal/provider"
+)
 
 // Window holds one group's percentages for the known quota windows. The field
 // set is fixed because every supported provider reports only these three.
@@ -14,6 +18,31 @@ type Window struct {
 	Weekly *int `json:"1w,omitempty"`
 	// Monthly is the monthly window, used by opencode-go only.
 	Monthly *int `json:"monthly,omitempty"`
+	// Reset carries when each of those windows resets. It is omitted when the
+	// provider reports no reset time for the group.
+	Reset *Resets `json:"reset,omitempty"`
+}
+
+// Resets holds one group's reset timestamps in UTC, using the same field names as
+// the percentages they belong to.
+type Resets struct {
+	FiveH   *string `json:"5h,omitempty"`
+	Weekly  *string `json:"1w,omitempty"`
+	Monthly *string `json:"monthly,omitempty"`
+}
+
+func (r Resets) empty() bool { return r.FiveH == nil && r.Weekly == nil && r.Monthly == nil }
+
+// resetOf renders a window's reset time as RFC3339 in UTC, so the output does not
+// depend on the machine's zone. Only the absolute time is used: every provider
+// sets it, and deriving it from a relative duration would make the projection
+// depend on the clock, and therefore the tests.
+func resetOf(window *provider.Window) *string {
+	if window == nil || window.ResetTime == nil || window.ResetTime.IsZero() {
+		return nil
+	}
+	formatted := window.ResetTime.UTC().Format(time.RFC3339)
+	return &formatted
 }
 
 // JSONOutput is the structured output. Exactly one of Usage and Remaining is
@@ -105,6 +134,17 @@ func windowsOf(group provider.Group) (used, remaining Window, ok bool) {
 	used.FiveH, remaining.FiveH = split(fiveHour)
 	used.Weekly, remaining.Weekly = split(weekly)
 	used.Monthly, remaining.Monthly = split(monthly)
+
+	if resets := (Resets{
+		FiveH:   resetOf(fiveHour),
+		Weekly:  resetOf(weekly),
+		Monthly: resetOf(monthly),
+	}); !resets.empty() {
+		// Copy rather than share: the two projections are independent values.
+		duplicate := resets
+		used.Reset = &resets
+		remaining.Reset = &duplicate
+	}
 
 	// Decide on the projected percentages, not the source pointers: an upstream
 	// window object with no percentage would otherwise emit an empty row that

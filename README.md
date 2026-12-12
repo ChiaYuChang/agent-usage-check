@@ -467,18 +467,24 @@ Environment variable names are compile-time constants and cannot be configured.
 both are absent when the fetch fails — `status.code` tells you which case it is.
 
 ```jsonc
-// display.mode: remaining
-{"provider":"opencode-go","icon":"󴃓","remaining":[{"5h":97,"1w":99,"monthly":100}],"status":{"code":"OK"}}
+// display.mode: remaining, with reset times
+{"provider":"opencode-go","icon":"󴃓","remaining":[{"5h":97,"1w":99,"monthly":100,"reset":{"5h":"2026-12-12T13:26:10Z","1w":"2026-12-14T00:00:00Z","monthly":"2027-01-10T09:42:56Z"}}],"status":{"code":"OK"}}
 
-// display.mode: used
-{"provider":"opencode-go","icon":"󴃓","usage":[{"5h":3,"1w":1,"monthly":0}],"status":{"code":"OK"}}
+// display.mode: used — the same reset block
+{"provider":"opencode-go","icon":"󴃓","usage":[{"5h":3,"1w":1,"monthly":0,"reset":{…}}],"status":{"code":"OK"}}
 
 // agy reports several groups, so each element carries a "group" label
-{"provider":"agy","icon":"󰫣","remaining":[{"group":"Gemini Models","5h":100,"1w":1},{"group":"Claude and GPT models","5h":100,"1w":50}],"status":{"code":"OK"}}
+{"provider":"agy","icon":"󰫣","remaining":[{"group":"Gemini Models","5h":100,"1w":1,"reset":{"5h":"2026-12-12T17:33:58Z","1w":"2026-12-13T15:36:01Z"}},{"group":"Claude and GPT models","5h":100,"1w":50,"reset":{"1w":"2026-12-16T19:37:42Z"}}],"status":{"code":"OK"}}
 
 // failure: no arrays, reason carried in status
 {"provider":"opencode-go","icon":"󴃓","status":{"code":"RATE_LIMITED","details":"HTTP 429, retry after 42s"}}
 ```
+
+Each array element carries the percentages and, in `reset`, when those windows
+reset: RFC3339 in **UTC**, so the output does not depend on the machine's zone. A
+window with no known reset is omitted from `reset`, and `reset` itself disappears
+when nothing in the group has one. That is the same information `--details`
+renders as `Reset in:`.
 
 `status.code` is one of `OK`, `UNAUTHORIZED`, `FORBIDDEN`, `RATE_LIMITED`,
 `NOT_FOUND`, `UPSTREAM_ERROR`, `NETWORK_ERROR`, `EXEC_FAILED`, `PARSE_FAILED`,
@@ -488,6 +494,12 @@ carries the HTTP status plus, when the upstream explains itself, a bounded hint
 
 A quota that is fully used is a successful fetch: the window reports `0` and the
 status stays `OK`.
+
+| field | meaning |
+| --- | --- |
+| `5h`, `1w`, `monthly` | the window's percentage, according to `display.mode` |
+| `group` | which group, only when a provider reports several |
+| `reset` | when each window resets, RFC3339 UTC; omitted when unknown |
 
 ### `format: ashell`
 

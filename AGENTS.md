@@ -28,8 +28,9 @@ Do not change these without an explicit request.
 - User-supplied paths must be absolute. `~` is never expanded, and `.`/`..`
   segments are rejected before any path cleaning.
 - JSON: `display.mode` selects exactly one of `usage`/`remaining`; arrays are never
-  `null`; `group` appears only when there are several groups; `status` is always
-  present. A redirect is an error and transport diagnostics never echo the URL.
+  `null`; each element carries `reset` (RFC3339, UTC) for the windows it knows;
+  `group` appears only when there are several groups; `status` is always present.
+  A redirect is an error and transport diagnostics never echo the URL.
 - The config schema lives only in Go (`KnownFields`). The Nix module passes `settings`
   through untyped on purpose.
 - The version lives only in `cmd/VERSION`: it is embedded, read by `default.nix`,

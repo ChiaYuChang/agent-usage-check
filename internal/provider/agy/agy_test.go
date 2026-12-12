@@ -253,3 +253,28 @@ func TestTimeoutBoundsWallTime(t *testing.T) {
 		t.Errorf("took %s, want at most %s: the timeout is not bounding wall time", elapsed, limit)
 	}
 }
+
+// TestParseBucketEpochMeansUnknown covers an upstream quirk: agy writes the Unix
+// epoch for a window with no scheduled reset.
+func TestParseBucketEpochMeansUnknown(t *testing.T) {
+	now := time.Date(2026, time.December, 12, 12, 0, 0, 0, time.UTC)
+
+	epoch := parseBucket(bucketData{Window: "5h", RemainingFraction: 1, ResetTime: "1970-01-01T00:00:00Z"}, now)
+	if epoch.ResetTime != nil {
+		t.Errorf("epoch reset time was kept: %s", epoch.ResetTime)
+	}
+	if epoch.ResetAfter != nil {
+		t.Errorf("epoch reset produced a relative time: %s", *epoch.ResetAfter)
+	}
+	if rem, ok := provider.Percentage(epoch); !ok || rem != 100 {
+		t.Errorf("percentage = %d/%v, want 100/true", rem, ok)
+	}
+
+	real := parseBucket(bucketData{Window: "5h", RemainingFraction: 1, ResetTime: "2026-12-12T17:33:42Z"}, now)
+	if real.ResetTime == nil || real.ResetAfter == nil {
+		t.Fatalf("a real reset time was dropped: %+v", real)
+	}
+	if *real.ResetAfter != 5*time.Hour+33*time.Minute+42*time.Second {
+		t.Errorf("ResetAfter = %s", *real.ResetAfter)
+	}
+}
