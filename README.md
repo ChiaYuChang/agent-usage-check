@@ -486,6 +486,11 @@ window with no known reset is omitted from `reset`, and `reset` itself disappear
 when nothing in the group has one. That is the same information `--details`
 renders as `Reset in:`.
 
+A window that is completely unused has not started its timer, so no reset can be
+computed: `agy` reports the percentage but no time, and the `reset` object simply
+omits that window. A missing reset therefore means "not counted down yet", not
+"missing data".
+
 `status.code` is one of `OK`, `UNAUTHORIZED`, `FORBIDDEN`, `RATE_LIMITED`,
 `NOT_FOUND`, `UPSTREAM_ERROR`, `NETWORK_ERROR`, `EXEC_FAILED`, `PARSE_FAILED`,
 `CONFIG_ERROR`, `INTERNAL`. `status.details` is omitted when empty and otherwise

@@ -119,9 +119,11 @@ func parseBucket(b bucketData, now time.Time) *provider.Window {
 		if t, err = time.Parse(time.RFC3339Nano, b.ResetTime); err != nil {
 			t, err = time.Parse(time.RFC3339, b.ResetTime)
 		}
-		// agy writes the Unix epoch for a window with no scheduled reset. Treating
-		// that as a real instant would put 1970 in the output and produce a nonsense
-		// countdown, so it means "unknown".
+		// A window that is completely unused has not started its timer, so agy cannot
+		// compute a reset for it and writes the Unix epoch instead. The percentage is
+		// still meaningful; only the reset time is unknown. Keeping the epoch would
+		// put 1970 in the output and, in the detail report, a "less than 1m"
+		// countdown that is simply wrong.
 		if err == nil && t.Unix() > 0 {
 			win.ResetTime = &t
 			if t.After(now) {
