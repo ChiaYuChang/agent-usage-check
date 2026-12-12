@@ -23,7 +23,7 @@ jobs:
       - name: Check formatting
         run: |
           set -eu
-          unformatted="$(gofmt -l cmd internal)"
+          unformatted="$(gofmt -l cmd internal e2e)"
           if [ -n "${unformatted}" ]; then
             echo "Unformatted files:" >&2
             echo "${unformatted}" >&2
@@ -36,7 +36,9 @@ jobs:
           go mod tidy
           git diff --exit-code -- go.mod go.sum
 
-      - name: Run unit and matrix tests
+      # This includes the e2e package, which builds the binary and runs it as a
+      # child process to cover exit codes and the stdout/stderr split.
+      - name: Run unit, integration and e2e tests
         run: go test -v ./...
 
       - name: Run go vet

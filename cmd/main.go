@@ -133,12 +133,12 @@ func run(ctx context.Context, opts options, stdout, stderr io.Writer) error {
 	// a machine-readable document on stdout.
 	credential, err := resolveCredential(ctx, &cfg, spec, creds)
 	if err != nil {
-		return emitFailure(stdout, stderr, spec.Name, display, asConfigError(err))
+		return emitFailure(stdout, stderr, spec.Name, display, opts.details, asConfigError(err))
 	}
 
 	impl, err := build(client, spec, &cfg, credential)
 	if err != nil {
-		return emitFailure(stdout, stderr, spec.Name, display, &provider.Status{
+		return emitFailure(stdout, stderr, spec.Name, display, opts.details, &provider.Status{
 			Code: provider.StatusConfigError, Details: err.Error(),
 		})
 	}
@@ -213,13 +213,19 @@ func asConfigError(err error) error {
 	return &provider.Status{Code: provider.StatusConfigError, Details: err.Error()}
 }
 
-// emitFailure renders a configuration failure with the selected format so a
-// consumer keeps receiving parseable output, then reports it once.
-func emitFailure(stdout, stderr io.Writer, name string, display formatter.DisplayOptions, err error) error {
-	if emitErr := formatter.Emit(stdout, stderr, name, nil, provider.StatusFrom(err), display); emitErr != nil {
-		return emitErr
+// emitFailure reports a configuration failure once. The selected format is used
+// so a consumer keeps receiving parseable output, except for the detail report:
+// that is human-facing, has no machine-readable form, and writes nothing to
+// stdout on failure — the same rule a failed fetch follows.
+func emitFailure(stdout, stderr io.Writer, name string, display formatter.DisplayOptions, details bool, err error) error {
+	status := provider.StatusFrom(err)
+
+	if details {
+		fmt.Fprintf(stderr, "agent-usage-check: %s\n", status.Error())
+		return formatter.ErrReported
 	}
-	return formatter.ErrReported
+
+	return formatter.Emit(stdout, stderr, name, nil, status, display)
 }
 
 // newCredentialSet registers the supported auth:// schemes. Env names are never

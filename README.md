@@ -445,6 +445,26 @@ nix build .#default              # package, and its checkPhase runs every Go tes
 nix flake check                  # evaluates outputs; see the note about --all-systems
 ```
 
+### Tests
+
+| Layer | Where | What it covers |
+| --- | --- | --- |
+| Unit | `internal/*` | resolvers, path and format validation, masking, status mapping, JSON projection |
+| Integration | `cmd/` | `run()` end to end in-process: config → credential → provider → formatter, against `httptest` servers |
+| End to end | `e2e/` (`package e2e`) | the compiled binary as a child process |
+
+`e2e` builds the binary once in `TestMain` (`go build agent-usage-check/cmd`) and
+then asserts the process-level contract that in-process tests cannot reach: exit
+codes `0`/`1`/`2`, `--version`, the stdout/stderr split, and that a reason is
+printed exactly once.
+
+```bash
+go test ./e2e/ -v                # only the binary-level contract
+```
+
+It needs a Go toolchain in `PATH`, which `nix develop`, CI and the Nix
+`checkPhase` all provide.
+
 Checking the home-manager module by hand, without switching — this builds the
 generated YAML and prints its store path:
 
