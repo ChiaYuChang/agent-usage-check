@@ -442,6 +442,30 @@ func TestReportResetModes(t *testing.T) {
 		t.Errorf("relative report:\n%s", relative)
 	}
 
+	// An elapsed window must not claim it is about to reset.
+	for name, after := range map[string]time.Duration{
+		"zero":          0,
+		"negative":      -time.Minute,
+		"negative days": -72 * time.Hour,
+	} {
+		elapsed := &provider.UsageStatus{
+			Provider: "openai",
+			Primary:  &provider.Window{RemainingPercent: intPtr(80), ResetAfter: &after, ResetTime: &reset},
+		}
+		out := Report(elapsed, time.Now(), DisplayOptions{RemainingChar: "#", UsedChar: "-", Reset: ResetRelative})
+		if strings.Contains(out, "Reset in:") {
+			t.Errorf("%s: elapsed window still shows a countdown:\n%s", name, out)
+		}
+	}
+
+	// A positive sub-minute countdown is still worth showing.
+	soon := 30 * time.Second
+	imminent := &provider.UsageStatus{Provider: "openai", Primary: &provider.Window{RemainingPercent: intPtr(80), ResetAfter: &soon}}
+	out := Report(imminent, time.Now(), DisplayOptions{RemainingChar: "#", UsedChar: "-", Reset: ResetRelative})
+	if !strings.Contains(out, "Reset in: less than 1m") {
+		t.Errorf("sub-minute countdown dropped:\n%s", out)
+	}
+
 	absolute := Report(st, time.Now(), DisplayOptions{
 		RemainingChar: "#", UsedChar: "-", Reset: ResetAbsolute, TimeLayout: "2006-01-02 15:04",
 	})

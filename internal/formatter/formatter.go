@@ -108,7 +108,9 @@ func resetLine(value *provider.Window, options DisplayOptions) string {
 		}
 		return "Reset at: " + value.ResetTime.Local().Format(options.timeLayout())
 	}
-	if value.ResetAfter == nil {
+	if value.ResetAfter == nil || *value.ResetAfter <= 0 {
+		// Already elapsed: a countdown would read "less than 1m", which is a lie.
+		// Absolute mode still shows the timestamp; only the countdown is dropped.
 		return ""
 	}
 	return "Reset in: " + provider.DurationString(*value.ResetAfter)

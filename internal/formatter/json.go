@@ -41,12 +41,12 @@ type Resets struct {
 
 func (r Resets) empty() bool { return r.FiveH == nil && r.Weekly == nil && r.Monthly == nil }
 
-// resetOf renders a window's reset, either as a countdown or as a timestamp.
+// resetOf renders a window's reset in the form display.reset selects.
 //
-// Only the absolute time is used as the source: every provider sets it, and deriving
-// it from a relative duration would make the projection depend on the clock, and
-// therefore the tests. The absolute form is UTC so the output does not depend on the
-// machine's zone; the relative form is computed against now so it stays useful.
+// The absolute form uses ResetTime in UTC, so the output does not depend on the
+// machine's zone. The relative form uses the provider's own ResetAfter, which keeps
+// the projection free of any clock and therefore deterministic; an elapsed window is
+// omitted rather than reported as a negative countdown.
 func resetOf(window *provider.Window, mode string) *string {
 	if window == nil {
 		return nil

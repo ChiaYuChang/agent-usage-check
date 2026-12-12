@@ -498,24 +498,36 @@ Environment variable names are compile-time constants and cannot be configured.
 both are absent when the fetch fails — `status.code` tells you which case it is.
 
 ```jsonc
-// display.mode: remaining, with reset times
-{"provider":"opencode-go","icon":"󴃓","remaining":[{"5h":97,"1w":99,"1m":100,"reset":{"5h":"2026-12-12T13:26:10Z","1w":"2026-12-14T00:00:00Z","1m":"2027-01-10T09:42:56Z"}}],"status":{"code":"OK"}}
+// default (display.reset: relative) — reset is a countdown
+{"provider":"opencode-go","icon":"󴃓","remaining":[{"5h":97,"1w":99,"1m":100,"reset":{"5h":"4h41m46s","1w":"1d10h19m","1m":"28d22h17m"}}],"status":{"code":"OK"}}
+
+// display.reset: absolute — reset is a timestamp
+{"provider":"opencode-go","icon":"󴃓","remaining":[{"5h":97,"1w":99,"1m":100,"reset":{"5h":"2026-12-12T18:26:11Z","1w":"2026-12-14T00:00:00Z","1m":"2027-01-10T09:42:56Z"}}],"status":{"code":"OK"}}
 
 // display.mode: used — the same reset block
 {"provider":"opencode-go","icon":"󴃓","usage":[{"5h":3,"1w":1,"1m":0,"reset":{…}}],"status":{"code":"OK"}}
 
 // agy reports several groups, so each element carries a "group" label
-{"provider":"agy","icon":"󰫣","remaining":[{"group":"Gemini Models","5h":100,"1w":1,"reset":{"5h":"2026-12-12T17:33:58Z","1w":"2026-12-13T15:36:01Z"}},{"group":"Claude and GPT models","5h":100,"1w":50,"reset":{"1w":"2026-12-16T19:37:42Z"}}],"status":{"code":"OK"}}
+{"provider":"agy","icon":"󰫣","remaining":[{"group":"Gemini Models","5h":100,"1w":1,"reset":{"5h":"5h7m","1w":"1d21h"}},{"group":"Claude and GPT models","5h":100,"1w":50,"reset":{"1w":"4d6h49m"}}],"status":{"code":"OK"}}
 
 // failure: no arrays, reason carried in status
 {"provider":"opencode-go","icon":"󴃓","status":{"code":"RATE_LIMITED","details":"HTTP 429, retry after 42s"}}
 ```
 
 Each array element carries the percentages and, in `reset`, when those windows
-reset: RFC3339 in **UTC**, so the output does not depend on the machine's zone. A
-window with no known reset is omitted from `reset`, and `reset` itself disappears
-when nothing in the group has one. That is the same information the `human`
-format renders as `Reset in:`.
+reset. `display.reset` chooses the representation:
+
+| `display.reset` | value | example |
+| --- | --- | --- |
+| `relative` (default) | a Go duration counting down, exact rather than rounded | `"4h41m46s"` |
+| `absolute` | RFC3339 in **UTC**, so the output does not depend on the machine's zone | `"2026-12-12T18:26:11Z"` |
+
+A relative value is what `time.ParseDuration` reads back; the human report is where
+a friendlier `28d 22h` appears. In both forms a window with no known reset is
+omitted from `reset`, and `reset` itself disappears when nothing in the group has
+one. An elapsed window is omitted too, so a countdown is never negative. The
+`human` format renders the same fact as `Reset in:` or, with `absolute`,
+`Reset at:` in local time.
 
 A window that is completely unused has not started its timer, so no reset can be
 computed: `agy` reports the percentage but no time, and the `reset` object simply
@@ -535,7 +547,7 @@ status stays `OK`.
 | --- | --- |
 | `5h`, `1w`, `1m` | the window's percentage, according to `display.mode` |
 | `group` | which group, only when a provider reports several |
-| `reset` | when each window resets, RFC3339 UTC; omitted when unknown |
+| `reset` | when each window resets: a duration when `display.reset` is `relative`, RFC3339 UTC when `absolute`; omitted when unknown or elapsed |
 
 ### `format: simple`
 
