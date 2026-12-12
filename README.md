@@ -607,6 +607,17 @@ printed exactly once.
 go test ./e2e/ -v                # only the binary-level contract
 ```
 
+Credentials never belong in the repository. Before committing:
+
+```bash
+gitleaks dir . --config .gitleaks.toml --redact
+gitleaks git --log-opts=--all --config .gitleaks.toml --redact
+```
+
+`.gitleaks.toml` extends the default rules with a JWT rule, because the defaults do
+not flag a JWT-shaped OAuth access token — which is exactly the credential this
+project reads.
+
 It needs a Go toolchain in `PATH`, which `nix develop`, CI and the Nix
 `checkPhase` all provide.
 

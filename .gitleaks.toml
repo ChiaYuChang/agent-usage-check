@@ -1,0 +1,13 @@
+# gitleaks configuration.
+#
+# The default rules do not flag a JWT-shaped OAuth access token, which is exactly
+# what this project handles: the Codex access token in ~/.codex/auth.json. Without
+# this rule a scan would report "no leaks" even if one were committed.
+[extend]
+useDefault = true
+
+[[rules]]
+id = "oauth-access-token-jwt"
+description = "JWT-shaped OAuth access token, such as a Codex access token"
+regex = '''eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{16,}'''
+tags = ["token", "jwt"]

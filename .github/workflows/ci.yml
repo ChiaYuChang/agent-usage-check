@@ -43,3 +43,20 @@ jobs:
 
       - name: Run go vet
         run: go vet ./...
+
+  secrets:
+    name: Secret scan
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0   # scan the whole history, not just the last commit
+
+      # Reads .gitleaks.toml, which adds a JWT-shaped OAuth access token rule: the
+      # default rules do not flag the Codex token this project handles.
+      # GITLEAKS_LICENSE is only required for organisation-owned repositories.
+      - name: Scan for credentials
+        uses: gitleaks/gitleaks-action@v2
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
