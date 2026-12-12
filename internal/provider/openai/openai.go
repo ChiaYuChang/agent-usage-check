@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"strings"
 	"time"
 
 	"agent-usage-check/internal/provider"
@@ -77,6 +78,15 @@ func New(opts Options) (*Provider, error) {
 	if opts.Token.IsEmpty() {
 		return nil, errors.New("openai: token is required")
 	}
+	// The usage endpoint is ChatGPT's backend: it accepts a Codex OAuth access
+	// token and rejects API keys. Failing here is far clearer than the 401 the
+	// endpoint would return, and it saves a request.
+	if strings.HasPrefix(opts.Token.Raw(), "sk-") {
+		return nil, errors.New(
+			"openai: this provider needs the Codex OAuth access token " +
+				"(tokens.access_token in ~/.codex/auth.json), not an sk- API key")
+	}
+
 	client := opts.HTTP
 	if client == nil {
 		client = provider.NewHTTPClient()

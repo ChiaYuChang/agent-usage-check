@@ -330,7 +330,16 @@ automatically:
 - **a bare token** — used verbatim. Surrounding whitespace is trimmed, a quoted
   value such as `"…"` is unwrapped, and a UTF-8 BOM is ignored.
 
-So all of these configure the same OpenAI credential:
+#### Which value, and where it comes from
+
+For `openai`, the *value* has to be the Codex OAuth access token — the long
+`eyJ…` string under `tokens.access_token` in `~/.codex/auth.json`. That endpoint is
+ChatGPT's backend, which rejects API keys: an `sk-…` value is refused locally with
+a message naming the expected credential, rather than spending a request to get a
+401. `OPENCODE_API_KEY`-style console keys do not apply here either.
+
+How you *supply* it is independent of which value it is. All of these configure the
+same credential:
 
 ```yaml
 providers:
@@ -353,6 +362,11 @@ providers:
 ```bash
 export OPENAI_ACCESS_TOKEN='eyJhbGciOiJSUzI1NiJ9…'   # no config entry needed
 ```
+
+Copying the token out has one consequence worth knowing: **an access token expires,
+and the Codex CLI is what refreshes it.** Pointing `auth` at `auth.json` keeps
+working across refreshes; a copy in `text://` or in a token file goes stale and has
+to be re-copied. Prefer the document unless you have a reason not to.
 
 Environment variable names are compile-time constants and cannot be configured.
 `env://` is intentionally not a supported scheme.

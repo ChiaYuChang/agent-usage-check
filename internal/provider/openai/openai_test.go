@@ -6,6 +6,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"agent-usage-check/internal/provider"
@@ -332,5 +333,33 @@ func TestBareTokenIsSentAsBearer(t *testing.T) {
 	}
 	if got != "Bearer "+bare {
 		t.Errorf("Authorization = %q, want Bearer %s", got, bare)
+	}
+}
+
+// TestAPIKeyRejected pins the credential class. The usage endpoint is ChatGPT's
+// backend: it needs the Codex OAuth access token and rejects API keys, so an sk-
+// value must fail locally with an actionable message instead of a bare 401.
+func TestAPIKeyRejected(t *testing.T) {
+	for _, key := range []string{"sk-proj-abc123", "sk-", "sk-anything"} {
+		token, err := provider.TokenOrJSON([]byte(key), ParseToken)
+		if err != nil {
+			t.Fatalf("TokenOrJSON(%q) = %v", key, err)
+		}
+		if _, err := New(Options{Token: token}); err == nil {
+			t.Errorf("New() accepted an API key %q", key)
+		} else if !strings.Contains(err.Error(), "tokens.access_token") {
+			t.Errorf("error = %v, want it to name the expected credential", err)
+		}
+	}
+
+	// A Codex access token is a JWT, so it must not be caught by the guard.
+	for _, token := range []string{"eyJhbGciOiJSUzI1NiJ9.payload.sig", "opaque-token"} {
+		parsed, err := provider.TokenOrJSON([]byte(token), ParseToken)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := New(Options{Token: parsed}); err != nil {
+			t.Errorf("New() rejected %q: %v", token, err)
+		}
 	}
 }
