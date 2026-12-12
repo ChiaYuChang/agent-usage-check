@@ -180,6 +180,15 @@ go build -o agent-usage-check ./cmd
 
 `go.mod` requires Go 1.27.
 
+Release archives are published for **linux/amd64** and **darwin/arm64** only. Any other
+platform builds from the same source without build tags, so cross-compiling is one
+command:
+
+```bash
+GOOS=linux  GOARCH=arm64 CGO_ENABLED=0 go build -o agent-usage-check ./cmd
+GOOS=darwin GOARCH=amd64 CGO_ENABLED=0 go build -o agent-usage-check ./cmd
+```
+
 ## Runtime requirements
 
 The executable has no runtime dependencies of its own beyond the operating system.

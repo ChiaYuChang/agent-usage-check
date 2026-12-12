@@ -20,13 +20,12 @@ jobs:
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
+      # Only the two targets that are actually used are published. The program is one
+      # small static binary with no build tags, so any other platform is one
+      # `GOOS=... GOARCH=... go build ./cmd` away — see README.
       matrix:
         include:
           - os: linux
-            arch: amd64
-          - os: linux
-            arch: arm64
-          - os: darwin
             arch: amd64
           - os: darwin
             arch: arm64
