@@ -6,6 +6,13 @@ import (
 	"agent-usage-check/internal/provider"
 )
 
+// Reset representations. The names match the configuration values; the formatter
+// does not import the configuration package.
+const (
+	ResetRelative = "relative"
+	ResetAbsolute = "absolute"
+)
+
 // Window holds one group's percentages for the known quota windows. The field
 // set is fixed because every supported provider reports only these three.
 type Window struct {
@@ -34,15 +41,36 @@ type Resets struct {
 
 func (r Resets) empty() bool { return r.FiveH == nil && r.Weekly == nil && r.Monthly == nil }
 
-// resetOf renders a window's reset time as RFC3339 in UTC, so the output does not
-// depend on the machine's zone. Only the absolute time is used: every provider
-// sets it, and deriving it from a relative duration would make the projection
-// depend on the clock, and therefore the tests.
-func resetOf(window *provider.Window) *string {
-	if window == nil || window.ResetTime == nil || window.ResetTime.IsZero() {
+// resetOf renders a window's reset, either as a countdown or as a timestamp.
+//
+// Only the absolute time is used as the source: every provider sets it, and deriving
+// it from a relative duration would make the projection depend on the clock, and
+// therefore the tests. The absolute form is UTC so the output does not depend on the
+// machine's zone; the relative form is computed against now so it stays useful.
+func resetOf(window *provider.Window, mode string) *string {
+	if window == nil {
 		return nil
 	}
-	formatted := window.ResetTime.UTC().Format(time.RFC3339)
+
+	if mode == ResetAbsolute {
+		if window.ResetTime == nil || window.ResetTime.IsZero() {
+			return nil
+		}
+		formatted := window.ResetTime.UTC().Format(time.RFC3339)
+		return &formatted
+	}
+
+	// Relative uses the provider's own duration: no clock, so the projection stays
+	// deterministic. Every provider that sets ResetTime also sets ResetAfter.
+	if window.ResetAfter == nil {
+		return nil
+	}
+	left := window.ResetAfter.Round(time.Second)
+	if left <= 0 {
+		// Already reset; a negative countdown would be noise.
+		return nil
+	}
+	formatted := left.String()
 	return &formatted
 }
 
@@ -78,7 +106,7 @@ func NewJSON(providerName string, st *provider.UsageStatus, status provider.Stat
 	single := len(groups) == 1
 
 	for _, group := range groups {
-		used, remaining, ok := windowsOf(group)
+		used, remaining, ok := windowsOf(group, options.Reset)
 		if !ok {
 			continue
 		}
@@ -124,7 +152,7 @@ func groupsOf(st *provider.UsageStatus) []provider.Group {
 
 // windowsOf projects one group. ok is false when the group carries no window at
 // all, so empty groups never appear in the output.
-func windowsOf(group provider.Group) (used, remaining Window, ok bool) {
+func windowsOf(group provider.Group, resetMode string) (used, remaining Window, ok bool) {
 	fiveHour := windowFor(group, []string{"5h"}, group.Primary)
 	weekly := windowFor(group, []string{"1w"}, group.Secondary)
 	monthly := windowFor(group, []string{"monthly", "1m"}, nil)
@@ -137,9 +165,9 @@ func windowsOf(group provider.Group) (used, remaining Window, ok bool) {
 	used.Monthly, remaining.Monthly = split(monthly)
 
 	if resets := (Resets{
-		FiveH:   resetOf(fiveHour),
-		Weekly:  resetOf(weekly),
-		Monthly: resetOf(monthly),
+		FiveH:   resetOf(fiveHour, resetMode),
+		Weekly:  resetOf(weekly, resetMode),
+		Monthly: resetOf(monthly, resetMode),
 	}); !resets.empty() {
 		// Copy rather than share: the two projections are independent values.
 		duplicate := resets

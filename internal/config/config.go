@@ -32,6 +32,14 @@ const (
 	ModeUsed      = "used"
 )
 
+// Reset representations accepted by display.reset.
+const (
+	// ResetRelative says how long is left, for example "4h53m".
+	ResetRelative = "relative"
+	// ResetAbsolute says when the window resets, in UTC.
+	ResetAbsolute = "absolute"
+)
+
 // Defaults applied when the configuration file leaves a key out.
 const (
 	DefaultDisplayFormat = "%2s  5hr: %s 1w: %s"
@@ -52,6 +60,7 @@ type Config struct {
 // not change the JSON payload's shape beyond selecting usage or remaining.
 type Display struct {
 	Mode   string `yaml:"mode"`
+	Reset  string `yaml:"reset"`
 	Chars  Chars  `yaml:"chars"`
 	Format string `yaml:"format"`
 	Time   string `yaml:"time"`
@@ -125,6 +134,7 @@ func Default() Config {
 		Format: FormatHuman,
 		Display: Display{
 			Mode:   ModeRemaining,
+			Reset:  ResetRelative,
 			Chars:  Chars{Remaining: DefaultRemainingChar, Used: DefaultUsedChar},
 			Format: DefaultDisplayFormat,
 			Time:   DefaultTimeLayout,
@@ -207,6 +217,10 @@ func (c *Config) validateDisplay() error {
 
 	if c.Display.Mode != ModeRemaining && c.Display.Mode != ModeUsed {
 		errs = append(errs, fmt.Errorf("display.mode: must be %s or %s, got %q", ModeRemaining, ModeUsed, c.Display.Mode))
+	}
+	if c.Display.Reset != ResetRelative && c.Display.Reset != ResetAbsolute {
+		errs = append(errs, fmt.Errorf("display.reset: must be %s or %s, got %q",
+			ResetRelative, ResetAbsolute, c.Display.Reset))
 	}
 	if c.Display.Chars.Remaining == "" {
 		errs = append(errs, errors.New("display.chars.remaining: must not be empty"))

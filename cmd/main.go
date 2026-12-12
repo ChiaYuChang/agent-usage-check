@@ -123,6 +123,7 @@ func run(ctx context.Context, opts options, stdout, stderr io.Writer) error {
 	display := formatter.DisplayOptions{
 		Format:        formatter.Format(cfg.Format),
 		Mode:          cfg.Display.Mode,
+		Reset:         cfg.Display.Reset,
 		Icon:          cfg.IconFor(spec.Name),
 		RemainingChar: cfg.Display.Chars.Remaining,
 		UsedChar:      cfg.Display.Chars.Used,

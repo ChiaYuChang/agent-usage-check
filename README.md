@@ -256,6 +256,7 @@ format: human                     # json | simple | text | human
 
 display:
   mode: remaining                 # remaining | used
+  reset: relative                 # relative (countdown) | absolute (timestamp)
   chars:
     remaining: "■"
     used: "□"
@@ -287,6 +288,7 @@ providers:
 | `default_provider` | string | derived from the enabled providers |
 | `format` | enum | `human` |
 | `display.mode` | enum | `remaining` |
+| `display.reset` | enum | `relative` |
 | `display.chars.remaining` / `.used` | string | `■` / `□` |
 | `display.format` | string | `%2s  5hr: %s 1w: %s` |
 | `display.time` | string | `2006-01-02 15:04` |
@@ -566,8 +568,10 @@ verbs for (icon, 5hr, 1w), which is checked at startup.
 
 ### `format: human` (default)
 
-A multi-line report with progress bars, reset countdowns and, for `openai`,
-reload-token expiry:
+A multi-line report with progress bars, the reset of each window and, for `openai`,
+reload-token expiry. `display.reset` decides whether that line reads
+`Reset in: 4h 53m` (default) or `Reset at: 2026-12-12 18:26`, the latter formatted
+with `display.time` in local time:
 
 ```
 OpenCode Go Usage
@@ -763,6 +767,9 @@ migration path. The changes, in the order you will notice them:
   script names its format explicitly;
 - `--details` is gone: four flags remain (`--config`, `--provider`, `--format`,
   `--version`);
+- the monthly window is keyed `1m`, so `5h`, `1w` and `1m` follow one rule;
+- `display.reset` is new: `relative` (default) counts down, `absolute` gives a
+  timestamp;
 - JSON output gained `provider`, `usage`/`remaining`, `reset` and `status`, and lost
   `name`, `alt` and `groups`;
 - failures now exit non-zero and print the reason to `stderr`.

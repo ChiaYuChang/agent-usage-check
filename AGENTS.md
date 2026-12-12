@@ -32,7 +32,8 @@ Do not change these without an explicit request.
   `{"text","alt"}` pair and names a payload, not a bar. `human` has no
   machine-readable form, so it writes nothing to stdout on failure.
 - JSON: `display.mode` selects exactly one of `usage`/`remaining`; arrays are never
-  `null`; each element carries `reset` (RFC3339, UTC) for the windows it knows;
+  `null`; each element carries `reset` for the windows it knows, as a duration when
+  `display.reset` is `relative` (default) or as RFC3339 UTC when it is `absolute`;
   `group` appears only when there are several groups; `status` is always present.
   A redirect is an error and transport diagnostics never echo the URL.
 - The config schema lives only in Go (`KnownFields`). The Nix module passes `settings`

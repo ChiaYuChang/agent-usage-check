@@ -186,7 +186,7 @@ func TestE2ESuccessAgainstLocalServer(t *testing.T) {
 	}))
 	defer server.Close()
 
-	path := writeTempConfig(t, "format: json\nproviders:\n  opencode-go:\n    auth: text://test-token\n    endpoint: "+server.URL+"\n")
+	path := writeTempConfig(t, "format: json\ndisplay:\n  reset: absolute\nproviders:\n  opencode-go:\n    auth: text://test-token\n    endpoint: "+server.URL+"\n")
 
 	stdout, stderr, code := runBinary(t, "--config", path)
 	if code != 0 {
@@ -284,5 +284,29 @@ func TestE2EHelpExitsZero(t *testing.T) {
 		if !strings.Contains(combined, want) {
 			t.Errorf("help output missing %q:\n%s", want, combined)
 		}
+	}
+}
+
+// TestE2ERelativeResetIsTheDefault pins the default: a countdown, not a timestamp.
+func TestE2ERelativeResetIsTheDefault(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Write([]byte(`{"usage":{"rolling":{"percent":12,"resetsAt":"2099-12-12T09:29:20Z"}}}`))
+	}))
+	defer server.Close()
+
+	path := writeTempConfig(t, "format: json\nproviders:\n  opencode-go:\n    auth: text://test-token\n    endpoint: "+server.URL+"\n")
+
+	stdout, _, code := runBinary(t, "--config", path)
+	if code != 0 {
+		t.Fatalf("exit = %d", code)
+	}
+	if strings.Contains(stdout, "2099-") {
+		t.Errorf("the default should be a countdown, got a timestamp:\n%s", stdout)
+	}
+	if !strings.Contains(stdout, `"reset":{"5h":"`) {
+		t.Errorf("no relative reset in:\n%s", stdout)
+	}
+	if strings.Contains(stdout, "null") {
+		t.Errorf("output contains null:\n%s", stdout)
 	}
 }

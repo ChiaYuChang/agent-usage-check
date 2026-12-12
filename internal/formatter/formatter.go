@@ -42,8 +42,11 @@ const DefaultTimeLayout = "2006-01-02 15:04"
 // DisplayOptions carries every rendering knob. It is deliberately flat so the
 // formatter needs no knowledge of the configuration schema.
 type DisplayOptions struct {
-	Format        Format
-	Mode          string
+	Format Format
+	Mode   string
+	// Reset selects how a reset moment is rendered: "relative" for a countdown,
+	// "absolute" for a timestamp.
+	Reset         string
 	Icon          string
 	RemainingChar string
 	UsedChar      string
@@ -90,14 +93,25 @@ func WindowDetails(label string, value *provider.Window, options DisplayOptions)
 	used := 100 - remaining
 	details := fmt.Sprintf("%s: %d%% remaining, %d%% used\n[%s]", label, remaining, used,
 		provider.Bar(value, 28, options.RemainingChar, options.UsedChar))
-	if value.ResetAfter != nil {
-		details += "\nReset in: " + provider.DurationString(*value.ResetAfter)
-	} else if value.ResetTime != nil {
-		if remaining := value.ResetTime.Sub(time.Now()); remaining > 0 {
-			details += "\nReset in: " + provider.DurationString(remaining)
-		}
+	if line := resetLine(value, options); line != "" {
+		details += "\n" + line
 	}
 	return details
+}
+
+// resetLine renders the reset of one window, as a countdown or as a local
+// timestamp depending on display.reset.
+func resetLine(value *provider.Window, options DisplayOptions) string {
+	if options.Reset == ResetAbsolute {
+		if value.ResetTime == nil || value.ResetTime.IsZero() {
+			return ""
+		}
+		return "Reset at: " + value.ResetTime.Local().Format(options.timeLayout())
+	}
+	if value.ResetAfter == nil {
+		return ""
+	}
+	return "Reset in: " + provider.DurationString(*value.ResetAfter)
 }
 
 // Report renders the detailed multi-line report.

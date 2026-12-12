@@ -339,7 +339,7 @@ func TestNewJSONProjectsResetTimestamps(t *testing.T) {
 		}},
 	}
 
-	out := NewJSON("opencode-go", st, provider.OK(), DisplayOptions{Mode: "remaining"})
+	out := NewJSON("opencode-go", st, provider.OK(), DisplayOptions{Mode: "remaining", Reset: ResetAbsolute})
 	if out.Remaining[0].Reset == nil {
 		t.Fatalf("no reset projected: %+v", out.Remaining[0])
 	}
@@ -354,7 +354,7 @@ func TestNewJSONProjectsResetTimestamps(t *testing.T) {
 	}
 
 	// The used projection carries the same information.
-	used := NewJSON("opencode-go", st, provider.OK(), DisplayOptions{Mode: "used"})
+	used := NewJSON("opencode-go", st, provider.OK(), DisplayOptions{Mode: "used", Reset: ResetAbsolute})
 	if used.Usage[0].Reset == nil || *used.Usage[0].Reset.FiveH != "2026-12-12T09:29:20Z" {
 		t.Errorf("used projection lost the reset: %+v", used.Usage[0].Reset)
 	}
@@ -373,7 +373,7 @@ func TestNewJSONNormalisesResetToUTC(t *testing.T) {
 	st := &provider.UsageStatus{
 		Primary: &provider.Window{RemainingPercent: intPtr(50), ResetTime: &reset},
 	}
-	out := NewJSON("openai", st, provider.OK(), DisplayOptions{Mode: "remaining"})
+	out := NewJSON("openai", st, provider.OK(), DisplayOptions{Mode: "remaining", Reset: ResetAbsolute})
 	if got := *out.Remaining[0].Reset.FiveH; got != "2026-12-12T09:29:20Z" {
 		t.Errorf("reset = %q, want the same instant in UTC", got)
 	}
@@ -392,5 +392,63 @@ func TestNewJSONOmitsResetWhenUnknown(t *testing.T) {
 	}
 	if strings.Contains(blob, "null") {
 		t.Errorf("output contains null: %s", blob)
+	}
+}
+
+// TestNewJSONRelativeReset is the display.reset option: a countdown instead of a
+// timestamp, derived from the provider's own duration so no clock is involved.
+func TestNewJSONRelativeReset(t *testing.T) {
+	after := 4*time.Hour + 53*time.Minute
+	reset := time.Now().Add(after)
+
+	st := &provider.UsageStatus{
+		Provider: "opencode-go",
+		Groups: []provider.Group{{
+			Name: "OpenCode Go",
+			Windows: map[string]*provider.Window{
+				"5h": {RemainingPercent: intPtr(97), ResetAfter: &after, ResetTime: &reset},
+			},
+		}},
+	}
+
+	out := NewJSON("opencode-go", st, provider.OK(), DisplayOptions{Mode: "remaining", Reset: ResetRelative})
+	if out.Remaining[0].Reset == nil || out.Remaining[0].Reset.FiveH == nil {
+		t.Fatalf("no relative reset: %+v", out.Remaining[0].Reset)
+	}
+	if got := *out.Remaining[0].Reset.FiveH; got != "4h53m0s" {
+		t.Errorf("relative reset = %q, want 4h53m0s", got)
+	}
+
+	// An elapsed window is omitted rather than shown as a negative countdown.
+	elapsed := -time.Minute
+	st.Groups[0].Windows["5h"].ResetAfter = &elapsed
+	out = NewJSON("opencode-go", st, provider.OK(), DisplayOptions{Mode: "remaining", Reset: ResetRelative})
+	if out.Remaining[0].Reset != nil {
+		t.Errorf("an elapsed window still reported a reset: %+v", out.Remaining[0].Reset)
+	}
+}
+
+// TestReportResetModes: the human report shows a countdown or a local timestamp.
+func TestReportResetModes(t *testing.T) {
+	after := 4*time.Hour + 53*time.Minute
+	reset := time.Date(2026, time.December, 12, 18, 26, 0, 0, time.UTC)
+	st := &provider.UsageStatus{
+		Provider: "openai",
+		Primary:  &provider.Window{RemainingPercent: intPtr(80), ResetAfter: &after, ResetTime: &reset},
+	}
+
+	relative := Report(st, time.Now(), DisplayOptions{RemainingChar: "#", UsedChar: "-", Reset: ResetRelative})
+	if !strings.Contains(relative, "Reset in: 4h 53m") {
+		t.Errorf("relative report:\n%s", relative)
+	}
+
+	absolute := Report(st, time.Now(), DisplayOptions{
+		RemainingChar: "#", UsedChar: "-", Reset: ResetAbsolute, TimeLayout: "2006-01-02 15:04",
+	})
+	if !strings.Contains(absolute, "Reset at: ") {
+		t.Errorf("absolute report:\n%s", absolute)
+	}
+	if strings.Contains(absolute, "Reset in:") {
+		t.Errorf("absolute report still shows a countdown:\n%s", absolute)
 	}
 }

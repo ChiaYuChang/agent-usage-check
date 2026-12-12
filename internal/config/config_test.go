@@ -363,6 +363,7 @@ func validConfig() Config {
 		Format:          FormatJSON,
 		Display: Display{
 			Mode:   ModeRemaining,
+			Reset:  ResetRelative,
 			Chars:  Chars{Remaining: DefaultRemainingChar, Used: DefaultUsedChar},
 			Format: DefaultDisplayFormat,
 			Time:   DefaultTimeLayout,
