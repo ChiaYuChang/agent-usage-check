@@ -598,9 +598,10 @@ checked by `nix build`, whose `checkPhase` runs every Go test — that is also w
 adding a package without committing it fails: the flake source only contains
 tracked files.
 
-## Breaking changes in the config-first release
+## Upgrading to 2.0.0
 
-The schema changed without a migration path:
+2.0.0 is a breaking release: the configuration schema changed and there is no
+migration path. The changes, in the order you will notice them:
 
 - the config file is now the only place for provider, display and output
   settings; 17 flags were removed;
