@@ -685,28 +685,41 @@ nix flake check                  # evaluates outputs; see the note about --all-s
 
 ### Releasing
 
-`main` and the tag are two separate pushes, with CI green in between. That ordering is
-what makes the release trustworthy; `release.yml` also refuses to publish when its own
-`verify` job fails, so an out-of-order push cannot publish a broken commit.
+The tag is the only way to publish: `release.yml` has no `workflow_dispatch`, because a
+dispatch would check out the selected ref while the tag name came from an input, so the
+two could disagree. To retry, re-run the failed job of the tag's own run.
+
+`main` must **be** the commit being released, not merely contain it — a tag runs the
+workflow file of the commit it points at, so a tag on an older commit would execute an
+older `release.yml`.
 
 ```bash
-# 1. bump the version as its own commit
+# 1. the version bump, as its own commit
 echo '2.0.0' > cmd/VERSION
 jj commit -m 'release!: 2.0.0'
 
-# 2. push the commit and wait for CI
-jj git fetch
-jj git push --bookmark main
-gh run watch
+# 2. main must BE that commit, then push it
+jj bookmark set main -r @-
+jj git push --remote origin --bookmark main
 
-# 3. only then push the tag
-git tag v2.0.0
-jj git push --tag v2.0.0
+# 3. wait for every CI job on that exact commit
+gh run list --workflow CI --commit "$(git rev-parse main)" --limit 1
+gh run watch <run-id> --exit-status
+
+# 4. tag the reviewed commit; the task refuses if anything disagrees
+task release:tag
+
+# 5. push the tag, fully qualified so it cannot be confused with a bookmark
+git push origin refs/tags/v2.0.0:refs/tags/v2.0.0
 ```
 
-`release.yml` runs `verify` (formatting, tidy, tests, vet) → `build` (two targets) →
-`publish`. Never reuse a version number: if a release is wrong, cut `2.0.1` instead of
-retagging, because the old archive may already have been downloaded.
+`release.yml` then runs `verify` (the same `checks.yml` every commit gets: formatting,
+tidy, tests, race, vet) → `build` (two targets) → `publish`. Secret scanning and the Nix
+build are not repeated there; step 3 is what guarantees the whole CI run is green on the
+commit being published.
+
+Never reuse a version number: if a release is wrong, cut `2.0.1` instead of retagging,
+because the old archive may already have been downloaded.
 
 ### Version
 

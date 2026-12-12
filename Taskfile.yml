@@ -154,34 +154,75 @@ tasks:
   # ---------------------------------------------------------------- releasing
 
   release:bump:
-    desc: Write cmd/VERSION and run the gate; prints the next commands
+    desc: Write cmd/VERSION and run the gate; leaves the file if the gate fails
     cmds:
       - |
-        case "{{.VERSION}}" in
-          [0-9]*.[0-9]*.[0-9]*) ;;
-          *) echo "VERSION must look like 2.0.1, got '{{.VERSION}}'" >&2; exit 1 ;;
-        esac
-        printf '%s\n' "{{.VERSION}}" > cmd/VERSION
+        set -eu
+        version='{{.VERSION}}'
+        if ! printf '%s' "$version" | grep -Eqx '[0-9]+\.[0-9]+\.[0-9]+'; then
+          echo "VERSION must be MAJOR.MINOR.PATCH, got '$version'" >&2
+          exit 1
+        fi
+        printf '%s\n' "$version" > cmd/VERSION
         echo "cmd/VERSION is now $(cat cmd/VERSION)"
       - task: gate
       - |
         echo "Next, in this order:"
         echo "  jj commit -m 'release!: {{.VERSION}}'"
-        echo "  jj git push --bookmark main      # then wait for CI"
+        echo "  jj bookmark set main -r @-        # main must BE the released commit"
+        echo "  jj git push --remote origin --bookmark main"
+        echo "  # wait for every CI job to pass on that commit"
         echo "  task release:tag"
 
   release:tag:
-    desc: Tag the reviewed commit locally; prints the push command
+    desc: Tag the reviewed commit; refuses unless the tree, version and main agree
     cmds:
       - |
         set -eu
-        file_version="$(tr -d '[:space:]' < cmd/VERSION)"
-        if [ "${file_version}" != "{{.VERSION}}" ]; then
-          echo "cmd/VERSION says '${file_version}' but VERSION is '{{.VERSION}}'" >&2
+        version='{{.VERSION}}'
+        if ! printf '%s' "$version" | grep -Eqx '[0-9]+\.[0-9]+\.[0-9]+'; then
+          echo "VERSION must be MAJOR.MINOR.PATCH, got '$version'" >&2
           exit 1
         fi
-        echo "tagging {{.REV}}  ($(jj log -r '{{.REV}}' --no-graph -T 'description.first_line()'))"
-        git tag -a "v{{.VERSION}}" -m "agent-usage-check {{.VERSION}}" "{{.REV}}"
+
+        # @ must be empty and have exactly one parent, otherwise @- is not
+        # unambiguously the commit that was reviewed.
+        state="$(jj log -r @ --no-graph -T 'if(empty, "empty", "dirty")')"
+        if [ "$state" != "empty" ]; then
+          echo "the working copy has changes; commit them before tagging" >&2
+          exit 1
+        fi
+        parents="$(jj log -r '@-' --no-graph -T 'commit_id ++ "\n"' | wc -l | tr -d ' ')"
+        if [ "$parents" != "1" ]; then
+          echo "@- has $parents parents; refusing to guess which commit to tag" >&2
+          exit 1
+        fi
+        rev="$(jj log -r '@-' --no-graph -T 'commit_id')"
+
+        # The version that matters is the one in the tagged tree, not in the working
+        # copy: those can differ and the tag is immutable.
+        tree_version="$(git show "$rev":cmd/VERSION | tr -d '[:space:]')"
+        if [ "$tree_version" != "$version" ]; then
+          echo "cmd/VERSION at ${rev} says '${tree_version}', not '${version}'" >&2
+          exit 1
+        fi
+
+        # main must BE this commit. An ancestor relationship would still allow CI to
+        # have covered a different commit than the one being published.
+        main_rev="$(git rev-parse refs/heads/main)"
+        if [ "$main_rev" != "$rev" ]; then
+          echo "main is $(git rev-parse --short "$main_rev"), but the tip is $rev" >&2
+          echo "Move it first: jj bookmark set main -r @-" >&2
+          exit 1
+        fi
+
+        if git rev-parse -q --verify "refs/tags/v${version}" >/dev/null; then
+          echo "tag v${version} already exists" >&2
+          exit 1
+        fi
+
+        git tag -a "v${version}" -m "agent-usage-check ${version}" "$rev"
+        echo "tagged v${version} at ${rev}: $(jj log -r "$rev" --no-graph -T 'description.first_line()')"
       - |
-        echo "Push only once CI is green on that commit:"
-        echo "  git push origin v{{.VERSION}}"
+        echo "Push only once every CI job is green on that commit:"
+        echo "  git push origin refs/tags/v{{.VERSION}}:refs/tags/v{{.VERSION}}"

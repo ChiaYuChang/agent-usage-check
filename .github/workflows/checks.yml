@@ -1,0 +1,51 @@
+name: Checks
+
+# Shared by ci.yml and release.yml so that the release gate cannot drift from what
+# every commit is checked against. Secret scanning and the Nix build stay in ci.yml:
+# they need a full history or a Nix install, and the release procedure requires the
+# complete CI run on the exact commit anyway.
+on:
+  workflow_call:
+
+jobs:
+  go:
+    name: Format, tidy, tests, vet
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          check-latest: true
+
+      - name: Check formatting
+        run: |
+          set -eu
+          unformatted="$(gofmt -l cmd internal e2e)"
+          if [ -n "${unformatted}" ]; then
+            echo "Unformatted files:" >&2
+            echo "${unformatted}" >&2
+            exit 1
+          fi
+
+      - name: Check module files are tidy
+        run: |
+          set -eu
+          go mod tidy
+          git diff --exit-code -- go.mod go.sum
+
+      # This includes the e2e package, which builds the binary and runs it as a
+      # child process to cover exit codes and the stdout/stderr split.
+      - name: Run unit, integration and e2e tests
+        run: go test ./...
+
+      # The FIFO resolver, the agy timeout and the e2e child process all involve
+      # goroutines or subprocesses.
+      - name: Run tests with the race detector
+        run: go test -race ./...
+
+      - name: Run go vet
+        run: go vet ./...
