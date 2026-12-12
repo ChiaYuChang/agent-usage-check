@@ -65,8 +65,9 @@ Do not change these without an explicit request.
 - Every fix ships with a test that fails without it. Prove it by reverting the fix
   and watching the named test go red, instead of asserting that the test is
   adequate; a throwaway script that applies each mutation in turn is enough.
-- Before committing: `gofmt -l cmd internal e2e`, `go vet ./...`,
-  `go test ./...`; add `-race` for concurrency changes.
+- Before committing: `task gate` (or `task check` without Nix). It runs
+  `gofmt -l cmd internal e2e`, `go mod tidy`, `go vet ./...`, `go test ./...`,
+  `go test -race ./...`, both gitleaks scans, and `nix build .#default`.
 - `nix build .#default` runs every package's tests, but its source only contains
   files tracked by git: commit a new file before expecting it to compile.
 - Conventional commits; `!` marks a breaking change.

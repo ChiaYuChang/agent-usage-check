@@ -1,0 +1,187 @@
+# Task runner for the flows documented in README.md and AGENTS.md.
+#
+# `task --list` shows everything. `task check` is what CI runs, locally; `task gate`
+# adds the Nix package. Nothing here pushes: the release tasks print the next command
+# because pushing is a decision, not a step.
+version: '3'
+
+vars:
+  GO_DIRS: cmd internal e2e
+  # The single source of truth, read at startup; override on the command line to bump.
+  VERSION:
+    sh: tr -d '[:space:]' < cmd/VERSION
+  # Commit a release tag points at: the last commit before jj's empty working copy.
+  REV:
+    sh: jj log -r '@-' --no-graph -T 'commit_id'
+
+tasks:
+  default:
+    desc: List the available tasks
+    cmds:
+      - task --list
+
+  # ---------------------------------------------------------------- formatting
+
+  fmt:
+    desc: Format Go sources in place
+    cmds:
+      - gofmt -w {{.GO_DIRS}}
+
+  fmt:check:
+    desc: Fail when a Go file is not gofmt-ed
+    silent: true
+    cmds:
+      - |
+        set -eu
+        unformatted="$(gofmt -l {{.GO_DIRS}})"
+        if [ -n "${unformatted}" ]; then
+          echo "Unformatted files:" >&2
+          echo "${unformatted}" >&2
+          echo "Run: task fmt" >&2
+          exit 1
+        fi
+
+  tidy:check:
+    desc: Fail when go.mod or go.sum is not tidy
+    silent: true
+    cmds:
+      - |
+        set -eu
+        go mod tidy
+        git diff --exit-code -- go.mod go.sum
+
+  # ------------------------------------------------------------------- checks
+
+  vet:
+    desc: Build and vet the whole module
+    cmds:
+      - go build ./...
+      - go vet ./...
+
+  test:
+    desc: Run unit, integration and e2e tests
+    cmds:
+      - go test -count=1 ./...
+
+  race:
+    desc: Run every test under the race detector
+    cmds:
+      - go test -race -count=1 ./...
+
+  nix:
+    desc: Build the package; its check phase runs every Go test
+    cmds:
+      - nix build .#default -L
+      - ./result/bin/agent-usage-check --version
+
+  secrets:
+    desc: Scan the working tree and the whole history for credentials
+    cmds:
+      - gitleaks dir . --config .gitleaks.toml --redact
+      - gitleaks git --log-opts=--all --config .gitleaks.toml --redact
+
+  version:
+    desc: Report the declared version and what a plain build reports
+    silent: true
+    cmds:
+      - |
+        set -eu
+        echo "cmd/VERSION: $(cat cmd/VERSION)"
+        go build -o /tmp/agent-usage-check ./cmd
+        /tmp/agent-usage-check --version
+        rm -f /tmp/agent-usage-check
+
+  # -------------------------------------------------------------------- gates
+
+  check:
+    desc: Everything CI runs, locally, without Nix or Docker
+    cmds:
+      - task: fmt:check
+      - task: tidy:check
+      - task: vet
+      - task: test
+      - task: race
+      - task: secrets
+
+  gate:
+    desc: Full pre-commit gate; adds the Nix package to check
+    cmds:
+      - task: check
+      - task: nix
+
+  # ------------------------------------------------------------- workflow, local
+
+  act:events:
+    desc: Write the push and tag event payloads act needs into /tmp
+    silent: true
+    cmds:
+      - |
+        set -eu
+        cat > /tmp/act-ev-push.json <<'JSON'
+        {"ref": "refs/heads/dev",
+         "repository": {"name": "agent-usage-check",
+                        "full_name": "ChiaYuChang/agent-usage-check",
+                        "owner": {"login": "ChiaYuChang"},
+                        "default_branch": "main"}}
+        JSON
+        cat > /tmp/act-ev-tag.json <<JSON
+        {"ref": "refs/tags/v{{.VERSION}}",
+         "repository": {"name": "agent-usage-check",
+                        "full_name": "ChiaYuChang/agent-usage-check",
+                        "owner": {"login": "ChiaYuChang"},
+                        "default_branch": "main"}}
+        JSON
+      - echo "wrote /tmp/act-ev-push.json and /tmp/act-ev-tag.json (v{{.VERSION}})"
+
+  act:test:
+    desc: Run the CI test job in the container image GitHub uses
+    deps: [act:events]
+    cmds:
+      - act push -j test --pull=false -e /tmp/act-ev-push.json
+
+  act:nix:
+    desc: Run the CI Nix job; the container needs --privileged to let Nix sandbox
+    deps: [act:events]
+    cmds:
+      - act push -j nix --pull=false -e /tmp/act-ev-push.json --container-options "--privileged"
+
+  act:release:
+    desc: Run the release build for a tag event; nothing is published
+    deps: [act:events]
+    cmds:
+      - act push -j build --pull=false -e /tmp/act-ev-tag.json --artifact-server-path /tmp/act-artifacts
+
+  # ---------------------------------------------------------------- releasing
+
+  release:bump:
+    desc: Write cmd/VERSION and run the gate; prints the next commands
+    cmds:
+      - |
+        case "{{.VERSION}}" in
+          [0-9]*.[0-9]*.[0-9]*) ;;
+          *) echo "VERSION must look like 2.0.1, got '{{.VERSION}}'" >&2; exit 1 ;;
+        esac
+        printf '%s\n' "{{.VERSION}}" > cmd/VERSION
+        echo "cmd/VERSION is now $(cat cmd/VERSION)"
+      - task: gate
+      - |
+        echo "Next, in this order:"
+        echo "  jj commit -m 'release!: {{.VERSION}}'"
+        echo "  jj git push --bookmark main      # then wait for CI"
+        echo "  task release:tag"
+
+  release:tag:
+    desc: Tag the reviewed commit locally; prints the push command
+    cmds:
+      - |
+        set -eu
+        file_version="$(tr -d '[:space:]' < cmd/VERSION)"
+        if [ "${file_version}" != "{{.VERSION}}" ]; then
+          echo "cmd/VERSION says '${file_version}' but VERSION is '{{.VERSION}}'" >&2
+          exit 1
+        fi
+        echo "tagging {{.REV}}  ($(jj log -r '{{.REV}}' --no-graph -T 'description.first_line()'))"
+        git tag -a "v{{.VERSION}}" -m "agent-usage-check {{.VERSION}}" "{{.REV}}"
+      - |
+        echo "Push only once CI is green on that commit:"
+        echo "  git push origin v{{.VERSION}}"

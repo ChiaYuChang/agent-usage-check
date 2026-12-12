@@ -721,6 +721,18 @@ To cut a release, bump `cmd/VERSION` in a commit, then tag that commit `vX.Y.Z`
 with the same value. `-ldflags "-X main.version=…"` still overrides the embedded
 value for ad-hoc builds.
 
+### Tasks
+
+`Taskfile.yml` wraps the commands above; `task --list` shows all of them.
+
+| | |
+| --- | --- |
+| `task check` | everything CI runs, locally, without Nix or Docker |
+| `task gate` | `check` plus `nix build` — the pre-commit gate |
+| `task test` / `race` / `vet` / `fmt` / `secrets` | one check each |
+| `task act:test` / `act:nix` / `act:release` | the workflows, in the GitHub container |
+| `task release:bump` / `release:tag` | the release steps; neither pushes |
+
 ### Verifying the workflows locally
 
 `act` runs the workflows in the same container image GitHub uses. Three of the four
