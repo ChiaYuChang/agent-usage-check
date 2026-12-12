@@ -498,17 +498,18 @@ Environment variable names are compile-time constants and cannot be configured.
 both are absent when the fetch fails — `status.code` tells you which case it is.
 
 ```jsonc
-// default (display.reset: relative) — reset is a countdown
-{"provider":"opencode-go","icon":"󴃓","remaining":[{"5h":97,"1w":99,"1m":100,"reset":{"5h":"4h41m46s","1w":"1d10h19m","1m":"28d22h17m"}}],"status":{"code":"OK"}}
+// default (display.reset: relative) — reset is a countdown, in hours not days
+{"provider":"opencode-go","icon":"󴃓","remaining":[{"5h":99,"1w":89,"1m":95,"reset":{"5h":"4h28m25s","1w":"34h2m14s","1m":"691h45m10s"}}],"status":{"code":"OK"}}
 
 // display.reset: absolute — reset is a timestamp
-{"provider":"opencode-go","icon":"󴃓","remaining":[{"5h":97,"1w":99,"1m":100,"reset":{"5h":"2026-12-12T18:26:11Z","1w":"2026-12-14T00:00:00Z","1m":"2027-01-10T09:42:56Z"}}],"status":{"code":"OK"}}
+{"provider":"opencode-go","icon":"󴃓","remaining":[{"5h":99,"1w":89,"1m":95,"reset":{"5h":"2026-12-12T18:26:11Z","1w":"2026-12-14T00:00:00Z","1m":"2027-01-10T09:42:56Z"}}],"status":{"code":"OK"}}
 
 // display.mode: used — the same reset block
-{"provider":"opencode-go","icon":"󴃓","usage":[{"5h":3,"1w":1,"1m":0,"reset":{…}}],"status":{"code":"OK"}}
+{"provider":"opencode-go","icon":"󴃓","usage":[{"5h":1,"1w":11,"1m":5,"reset":{…}}],"status":{"code":"OK"}}
 
-// agy reports several groups, so each element carries a "group" label
-{"provider":"agy","icon":"󰫣","remaining":[{"group":"Gemini Models","5h":100,"1w":1,"reset":{"5h":"5h7m","1w":"1d21h"}},{"group":"Claude and GPT models","5h":100,"1w":50,"reset":{"1w":"4d6h49m"}}],"status":{"code":"OK"}}
+// agy reports several groups, so each element carries a "group" label. Its 5h
+// windows are unused, so they carry no reset at all.
+{"provider":"agy","icon":"󰫣","remaining":[{"group":"Gemini Models","5h":100,"1w":1,"reset":{"1w":"25h38m11s"}},{"group":"Claude and GPT models","5h":100,"1w":50,"reset":{"1w":"101h39m52s"}}],"status":{"code":"OK"}}
 
 // failure: no arrays, reason carried in status
 {"provider":"opencode-go","icon":"󴃓","status":{"code":"RATE_LIMITED","details":"HTTP 429, retry after 42s"}}
@@ -522,17 +523,28 @@ reset. `display.reset` chooses the representation:
 | `relative` (default) | a Go duration counting down, exact rather than rounded | `"4h41m46s"` |
 | `absolute` | RFC3339 in **UTC**, so the output does not depend on the machine's zone | `"2026-12-12T18:26:11Z"` |
 
-A relative value is what `time.ParseDuration` reads back; the human report is where
-a friendlier `28d 22h` appears. In both forms a window with no known reset is
-omitted from `reset`, and `reset` itself disappears when nothing in the group has
-one. An elapsed window is omitted too, so a countdown is never negative. The
-`human` format renders the same fact as `Reset in:` or, with `absolute`,
-`Reset at:` in local time.
+A relative value is exactly what `time.ParseDuration` reads back — hours, never a
+`d` unit, because Go has no day unit. The human report is where the friendlier
+`28d 22h` appears. The `human` format renders the same fact as `Reset in:` or, with
+`absolute`, `Reset at:` in local time.
 
-A window that is completely unused has not started its timer, so no reset can be
-computed: `agy` reports the percentage but no time, and the `reset` object simply
-omits that window. A missing reset therefore means "not counted down yet", not
-"missing data".
+`reset` omits a window in three cases, and disappears entirely when nothing in the
+group survives:
+
+| case | relative | absolute |
+| --- | --- | --- |
+| the provider reports no reset time at all | omitted | omitted |
+| a *rolling* window has no usage (100% remaining) — its timer has not started | omitted | omitted |
+| the window has already elapsed | omitted, so a countdown is never negative | **retained**: the historical timestamp is still truthful |
+
+`agy` is why the unused case matters: it writes the Unix epoch for a window whose
+timer has not started. Treating that as a rule rather than an `agy` quirk keeps every
+provider consistent — a missing reset therefore means "nothing to count down to",
+not "missing data".
+
+The exception is a **calendar window**: `opencode-go`'s `1m` ends on the billing
+date of the subscription, not on first use, so it keeps its reset even at 0% used.
+Only rolling windows (`5h`, `1w`) can lose it.
 
 `status.code` is one of `OK`, `UNAUTHORIZED`, `FORBIDDEN`, `RATE_LIMITED`,
 `NOT_FOUND`, `UPSTREAM_ERROR`, `NETWORK_ERROR`, `EXEC_FAILED`, `PARSE_FAILED`,
@@ -547,7 +559,7 @@ status stays `OK`.
 | --- | --- |
 | `5h`, `1w`, `1m` | the window's percentage, according to `display.mode` |
 | `group` | which group, only when a provider reports several |
-| `reset` | when each window resets: a duration when `display.reset` is `relative`, RFC3339 UTC when `absolute`; omitted when unknown or elapsed |
+| `reset` | when each window resets: a duration when `display.reset` is `relative`, RFC3339 UTC when `absolute`; omitted when unknown, unused, or (relative only) elapsed |
 
 ### `format: simple`
 

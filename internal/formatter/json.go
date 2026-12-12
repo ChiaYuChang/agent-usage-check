@@ -41,6 +41,23 @@ type Resets struct {
 
 func (r Resets) empty() bool { return r.FiveH == nil && r.Weekly == nil && r.Monthly == nil }
 
+// windowResetUsable reports whether a window's reset time carries any information.
+//
+// A rolling window that has seen no usage — 100% remaining — has not started its
+// timer, so there is nothing to count down to; agy expresses exactly that by writing
+// the Unix epoch. A calendar window is the exception: a billing period ends on a
+// fixed date whether or not anything was used.
+func windowResetUsable(window *provider.Window) bool {
+	if window == nil {
+		return false
+	}
+	if window.Calendar {
+		return true
+	}
+	remaining, ok := provider.Percentage(window)
+	return ok && remaining < 100
+}
+
 // resetOf renders a window's reset in the form display.reset selects.
 //
 // The absolute form uses ResetTime in UTC, so the output does not depend on the
@@ -48,7 +65,7 @@ func (r Resets) empty() bool { return r.FiveH == nil && r.Weekly == nil && r.Mon
 // the projection free of any clock and therefore deterministic; an elapsed window is
 // omitted rather than reported as a negative countdown.
 func resetOf(window *provider.Window, mode string) *string {
-	if window == nil {
+	if !windowResetUsable(window) {
 		return nil
 	}
 

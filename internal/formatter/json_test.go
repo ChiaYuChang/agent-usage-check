@@ -476,3 +476,80 @@ func TestReportResetModes(t *testing.T) {
 		t.Errorf("absolute report still shows a countdown:\n%s", absolute)
 	}
 }
+
+// TestUnusedWindowHasNoReset pins the semantic rule: a window at 0% used has not
+// started its timer, so a reset time — however the provider reports it — carries no
+// information. agy signals this with the Unix epoch; the rule belongs here so every
+// provider behaves the same and the report and JSON agree.
+func TestUnusedWindowHasNoReset(t *testing.T) {
+	future := time.Now().Add(5 * time.Hour)
+	after := 5 * time.Hour
+
+	st := &provider.UsageStatus{
+		Provider: "agy",
+		Groups: []provider.Group{{
+			Name: "Unused",
+			Windows: map[string]*provider.Window{
+				"5h": {RemainingPercent: intPtr(100), ResetTime: &future, ResetAfter: &after},
+				"1w": {RemainingPercent: intPtr(99), ResetTime: &future, ResetAfter: &after},
+			},
+		}},
+	}
+
+	for _, mode := range []string{ResetRelative, ResetAbsolute} {
+		out := NewJSON("agy", st, provider.OK(), DisplayOptions{Mode: "remaining", Reset: mode})
+		if len(out.Remaining) != 1 {
+			t.Fatalf("mode %s: rows = %d", mode, len(out.Remaining))
+		}
+		if out.Remaining[0].Reset == nil {
+			t.Fatalf("mode %s: the used window lost its reset", mode)
+		}
+		if out.Remaining[0].Reset.FiveH != nil {
+			t.Errorf("mode %s: an unused window reported a reset: %q", mode, *out.Remaining[0].Reset.FiveH)
+		}
+		if out.Remaining[0].Reset.Weekly == nil {
+			t.Errorf("mode %s: a used window kept no reset", mode)
+		}
+	}
+
+	report := Report(st, time.Now(), DisplayOptions{RemainingChar: "#", UsedChar: "-", Reset: ResetRelative})
+	if strings.Count(report, "Reset in:") != 1 {
+		t.Errorf("the report should show exactly one reset line:\n%s", report)
+	}
+}
+
+// TestCalendarWindowKeepsItsReset is the billing-period exception: opencode's 1m
+// window ends on a fixed date, so it has a reset even when nothing has been used.
+func TestCalendarWindowKeepsItsReset(t *testing.T) {
+	monthlyReset := time.Now().Add(28 * 24 * time.Hour)
+	monthlyAfter := 28 * 24 * time.Hour
+
+	st := &provider.UsageStatus{
+		Provider: "opencode-go",
+		Groups: []provider.Group{{
+			Name: "OpenCode Go",
+			Windows: map[string]*provider.Window{
+				"5h": {RemainingPercent: intPtr(100), ResetTime: &monthlyReset, ResetAfter: &monthlyAfter},
+				"1m": {RemainingPercent: intPtr(100), ResetTime: &monthlyReset, ResetAfter: &monthlyAfter, Calendar: true},
+			},
+		}},
+	}
+
+	for _, mode := range []string{ResetRelative, ResetAbsolute} {
+		out := NewJSON("opencode-go", st, provider.OK(), DisplayOptions{Mode: "remaining", Reset: mode})
+		if len(out.Remaining) != 1 || out.Remaining[0].Reset == nil {
+			t.Fatalf("mode %s: no reset: %+v", mode, out.Remaining)
+		}
+		if out.Remaining[0].Reset.Monthly == nil {
+			t.Errorf("mode %s: the billing window lost its reset", mode)
+		}
+		if out.Remaining[0].Reset.FiveH != nil {
+			t.Errorf("mode %s: the unused rolling window kept a reset", mode)
+		}
+	}
+
+	report := Report(st, time.Now(), DisplayOptions{RemainingChar: "#", UsedChar: "-", Reset: ResetRelative})
+	if strings.Count(report, "Reset in:") != 1 {
+		t.Errorf("only the billing window should show a countdown:\n%s", report)
+	}
+}

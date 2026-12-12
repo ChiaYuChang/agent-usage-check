@@ -62,6 +62,12 @@ func TestFetchUsage(t *testing.T) {
 		t.Fatalf("len(Groups) = %d, want 1", len(st.Groups))
 	}
 	monthly, ok := st.Groups[0].Windows["monthly"]
+	if ok && !monthly.Calendar {
+		t.Error("the monthly window must be marked as a billing period")
+	}
+	if rolling, ok := st.Groups[0].Windows["rolling"]; ok && rolling.Calendar {
+		t.Error("the rolling window must not be marked as a billing period")
+	}
 	if !ok {
 		t.Fatalf("Groups[0].Windows missing monthly: %v", st.Groups[0].Windows)
 	}

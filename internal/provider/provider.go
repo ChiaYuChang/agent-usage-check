@@ -9,12 +9,18 @@ import (
 
 const NotApplicable = "N/A"
 
-// Window represents a rate limit window (e.g., 5h or 1w).
+// Window represents a rate limit window (e.g., 5h, 1w or a billing month).
 type Window struct {
 	UsedPercent      *int           `json:"used_percent,omitempty"`
 	RemainingPercent *int           `json:"remaining_percent,omitempty"`
 	ResetAfter       *time.Duration `json:"reset_after,omitempty"`
 	ResetTime        *time.Time     `json:"reset_time,omitempty"`
+
+	// Calendar marks a window that resets on a fixed schedule — a billing period —
+	// rather than starting its timer on first use. A rolling window that has seen no
+	// usage has nothing to count down to; a calendar window does, because its end
+	// date is set by the subscription, not by usage.
+	Calendar bool `json:"-"`
 }
 
 // Group represents a logical grouping of models/limits (e.g. "Gemini Models", "OpenAI").

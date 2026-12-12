@@ -102,6 +102,10 @@ func WindowDetails(label string, value *provider.Window, options DisplayOptions)
 // resetLine renders the reset of one window, as a countdown or as a local
 // timestamp depending on display.reset.
 func resetLine(value *provider.Window, options DisplayOptions) string {
+	if !windowResetUsable(value) {
+		// An unused window has not started its timer, so it has no reset to report.
+		return ""
+	}
 	if options.Reset == ResetAbsolute {
 		if value.ResetTime == nil || value.ResetTime.IsZero() {
 			return ""

@@ -192,6 +192,11 @@ func (p *Provider) FetchUsage(ctx context.Context) (*provider.UsageStatus, error
 	rolling := convertWindow(usage.Usage.Rolling, now)
 	weekly := convertWindow(usage.Usage.Weekly, now)
 	monthly := convertWindow(usage.Usage.Monthly, now)
+	if monthly != nil {
+		// The monthly window follows the billing date, so its reset is meaningful
+		// even when nothing has been used.
+		monthly.Calendar = true
+	}
 
 	if rolling == nil && weekly == nil && monthly == nil {
 		return nil, fmt.Errorf("no usage windows found in opencode-go response")
