@@ -100,7 +100,10 @@ type OpenAI struct {
 type Agy struct {
 	Provider `yaml:",inline"`
 	Exec     string `yaml:"exec"`
-	Group    string `yaml:"group"`
+	// Args is the command line handed to Exec. agy changed it between releases,
+	// so it is configured rather than detected.
+	Args  []string `yaml:"args"`
+	Group string   `yaml:"group"`
 	// Timeout bounds one run, as a Go duration. Empty selects the provider's
 	// default, which is deliberately generous: agy verifies on its own side.
 	Timeout string `yaml:"timeout"`
@@ -303,6 +306,11 @@ func (c *Config) validateProviders(creds *resolver.Set) error {
 				errs = append(errs, fmt.Errorf("providers.%s.exec: %w", block.Name, err))
 			}
 		}
+		for i, arg := range block.Args {
+			if arg == "" {
+				errs = append(errs, fmt.Errorf("providers.%s.args[%d]: must not be empty", block.Name, i))
+			}
+		}
 		if block.Timeout != "" {
 			if err := validateDuration("providers."+block.Name+".timeout", block.Timeout); err != nil {
 				errs = append(errs, err)
@@ -444,6 +452,7 @@ type blockInfo struct {
 	Auth     string
 	Endpoint string
 	Exec     string
+	Args     []string
 	Timeout  string
 }
 
@@ -457,7 +466,7 @@ func (p Providers) blocks() []blockInfo {
 	if p.Agy != nil {
 		blocks = append(blocks, blockInfo{
 			Name: "agy", Enabled: p.Agy.IsEnabled(), Icon: p.Agy.Icon,
-			Exec: p.Agy.Exec, Timeout: p.Agy.Timeout,
+			Exec: p.Agy.Exec, Args: p.Agy.Args, Timeout: p.Agy.Timeout,
 		})
 	}
 	if p.OpenCodeGo != nil {

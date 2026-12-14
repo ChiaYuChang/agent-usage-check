@@ -493,3 +493,37 @@ func TestValidateAgyTimeout(t *testing.T) {
 		t.Errorf("unset timeout = %s, want 0 so the provider default applies", got)
 	}
 }
+
+// TestLoadAgyArgs covers the knob that keeps an older agy working: the JSON body
+// is the same across releases, only the command line differs.
+func TestLoadAgyArgs(t *testing.T) {
+	path := writeConfig(t, `providers:
+  agy:
+    enabled: true
+    exec: /usr/bin/agy
+    args: ["-p", "/usage", "-output-format", "json"]
+`)
+	cfg := Default()
+	if err := Load(path, &cfg); err != nil {
+		t.Fatal(err)
+	}
+	if cfg.Providers.Agy == nil {
+		t.Fatal("agy block was dropped")
+	}
+	want := []string{"-p", "/usage", "-output-format", "json"}
+	if strings.Join(cfg.Providers.Agy.Args, " ") != strings.Join(want, " ") {
+		t.Errorf("args = %q, want %q", cfg.Providers.Agy.Args, want)
+	}
+}
+
+func TestValidateAgyArgsEmpty(t *testing.T) {
+	creds := testCreds(t)
+
+	cfg := validConfig()
+	cfg.Providers.Agy = &Agy{Args: []string{"usage", ""}}
+	cfg.DefaultProvider = "agy"
+	err := cfg.Validate(known, creds)
+	if err == nil || !strings.Contains(err.Error(), "providers.agy.args[1]") {
+		t.Errorf("empty argument = %v, want providers.agy.args[1]", err)
+	}
+}

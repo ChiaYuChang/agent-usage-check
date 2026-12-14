@@ -207,10 +207,20 @@ which changes nothing about what each *provider* needs at run time.
 | `openai` | the credential file written by the Codex CLI (`$HOME/.codex/auth.json`); the CLI itself is never executed |
 | `agy` | **the `agy` binary**, executed as a subprocess |
 
-Only the `agy` provider starts another program:
+Only the `agy` provider starts another program. Since agy 1.5.22 that is:
 
 ```bash
-agy -p /usage -output-format json
+agy usage --json
+```
+
+Older releases print the same JSON only through print mode, `agy -p /usage
+-output-format json`, and that is what `providers.agy.args` overrides. The body is
+identical between the two, so nothing else changes:
+
+```yaml
+providers:
+  agy:
+    args: ["-p", "/usage", "-output-format", "json"]   # agy older than 1.5.22
 ```
 
 `exec` defaults to `agy`, which is a `PATH` lookup. A status bar, a systemd unit or
@@ -286,7 +296,9 @@ providers:
   agy:
     enabled: false
     icon: ""
-    exec: agy                     # contains "/" -> must be absolute, else PATH
+    exec: agy                     # contains "/" without args, so PATH applies
+    args: ["usage", "--json"]     # agy older than 1.5.22:
+                                  #   ["-p", "/usage", "-output-format", "json"]
     group: ""
     timeout: 2m                   # one run; leave generous, agy verifies slowly
 
@@ -310,6 +322,7 @@ providers:
 | `providers.*.icon` | string | `""` |
 | `providers.*.auth` | ref | `""` |
 | `providers.agy.exec` | string | `agy` |
+| `providers.agy.args` | list of strings | `["usage", "--json"]` |
 | `providers.agy.group` | string | `""` |
 | `providers.agy.timeout` | duration | `2m` |
 | `providers.opencode-go.endpoint` | URL | the public OpenCode Go endpoint |

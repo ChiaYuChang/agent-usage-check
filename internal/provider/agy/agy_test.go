@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -280,5 +281,64 @@ func TestParseBucketEpochMeansUnknown(t *testing.T) {
 	}
 	if *real.ResetAfter != 5*time.Hour+33*time.Minute+42*time.Second {
 		t.Errorf("ResetAfter = %s", *real.ResetAfter)
+	}
+}
+
+// TestAgyDefaultArgs pins the command line, because the parsed payload is
+// version-independent: only the subcommand distinguishes agy releases.
+func TestAgyDefaultArgs(t *testing.T) {
+	p, _ := New(Options{})
+
+	var got []string
+	p.ExecCommand = func(ctx context.Context, name string, args ...string) ([]byte, error) {
+		got = args
+		return []byte(sampleAgyJSON), nil
+	}
+	if _, err := p.FetchUsage(context.Background()); err != nil {
+		t.Fatalf("FetchUsage failed: %v", err)
+	}
+	if want := "usage --json"; strings.Join(got, " ") != want {
+		t.Errorf("args = %q, want %q", got, want)
+	}
+}
+
+// TestAgyArgsOverride covers an older agy, which only has print mode.
+func TestAgyArgsOverride(t *testing.T) {
+	p, _ := New(Options{Args: []string{"-p", "/usage", "-output-format", "json"}})
+
+	var got []string
+	p.ExecCommand = func(ctx context.Context, name string, args ...string) ([]byte, error) {
+		got = args
+		return []byte(sampleAgyJSON), nil
+	}
+	if _, err := p.FetchUsage(context.Background()); err != nil {
+		t.Fatalf("FetchUsage failed: %v", err)
+	}
+	if want := "-p /usage -output-format json"; strings.Join(got, " ") != want {
+		t.Errorf("args = %q, want %q", got, want)
+	}
+}
+
+func TestAgyRejectsEmptyArg(t *testing.T) {
+	if _, err := New(Options{Args: []string{"usage", ""}}); err == nil {
+		t.Fatal("New accepted an empty argument")
+	}
+}
+
+// TestAgyExecFailureNamesTheArgs points a wrong command line at the one thing the
+// user can change.
+func TestAgyExecFailureNamesTheArgs(t *testing.T) {
+	p, _ := New(Options{})
+	p.ExecCommand = func(ctx context.Context, name string, args ...string) ([]byte, error) {
+		return nil, &exec.ExitError{Stderr: []byte("unknown flag: --json")}
+	}
+	_, err := p.FetchUsage(context.Background())
+	if err == nil {
+		t.Fatal("FetchUsage succeeded")
+	}
+	for _, want := range []string{"usage --json", "providers.agy.args"} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("error %q does not mention %q", err, want)
+		}
 	}
 }

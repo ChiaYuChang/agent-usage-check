@@ -11,6 +11,8 @@ import (
 	"agent-usage-check/internal/config"
 	"agent-usage-check/internal/formatter"
 	"agent-usage-check/internal/provider"
+	"agent-usage-check/internal/provider/agy"
+	"agent-usage-check/internal/secret"
 )
 
 func TestRegistryNamesAreUniqueAndComplete(t *testing.T) {
@@ -103,5 +105,30 @@ func TestJSONProviderFieldUsesSpecName(t *testing.T) {
 	}
 	if !strings.Contains(string(blob), `"provider":"opencode-go"`) {
 		t.Errorf("output = %s", blob)
+	}
+}
+
+// TestBuildAgyCarriesArgs is the only place the config reaches the provider: a key
+// that is parsed but never forwarded is silently a no-op.
+func TestBuildAgyCarriesArgs(t *testing.T) {
+	spec, ok := lookupSpec(&http.Client{}, "agy")
+	if !ok {
+		t.Fatal("agy is not registered")
+	}
+
+	want := []string{"-p", "/usage", "-output-format", "json"}
+	cfg := &config.Config{}
+	cfg.Providers.Agy = &config.Agy{Args: want}
+
+	built, err := build(&http.Client{}, spec, cfg, secret.Secret(""))
+	if err != nil {
+		t.Fatalf("build failed: %v", err)
+	}
+	p, ok := built.(*agy.Provider)
+	if !ok {
+		t.Fatalf("build returned %T, want *agy.Provider", built)
+	}
+	if strings.Join(p.Args, " ") != strings.Join(want, " ") {
+		t.Errorf("Args = %q, want %q", p.Args, want)
 	}
 }

@@ -16,6 +16,10 @@ import (
 const (
 	DefaultBinaryPath = "agy"
 
+	// DefaultArgs is what agy 1.5.22 and later accept. Older versions print the same
+	// JSON only through print mode, so providers.agy.args exists to override it.
+	DefaultArgs = "usage --json"
+
 	// DefaultTimeout is deliberately long: agy performs its own verification,
 	// which can take minutes. It only bounds a hung process, so raising it costs a
 	// stalled status bar rather than a wrong answer.
@@ -25,6 +29,9 @@ const (
 // Spec declares this provider's fixed identity. It needs no credential: the
 // bundled binary carries its own session.
 var Spec = provider.Spec{Name: "agy"}
+
+// defaultArgs is DefaultArgs as an argument list.
+var defaultArgs = strings.Fields(DefaultArgs)
 
 type bucketData struct {
 	ID                string  `json:"id"`
@@ -55,10 +62,16 @@ type agyResponse struct {
 type Provider struct {
 	BinaryPath  string
 	TargetGroup string
+	Args        []string
 	ExecCommand func(ctx context.Context, name string, args ...string) ([]byte, error)
 
 	timeout time.Duration
 }
+
+// argsHint explains the one thing that changes between agy releases. It is part of
+// both execution and parsing failures because either can mean the command line is
+// from another version.
+const argsHint = `agy 1.5.22 and newer take "usage --json"; older versions take "-p /usage -output-format json" (providers.agy.args)`
 
 // execWaitDelay bounds how long we wait for the output pipe after the process has
 // been killed. CommandContext kills only the direct child, so a grandchild that
@@ -77,6 +90,8 @@ func defaultExecCommand(ctx context.Context, name string, args ...string) ([]byt
 type Options struct {
 	Exec  string
 	Group string
+	// Args replaces the subcommand handed to the binary. Empty selects DefaultArgs.
+	Args []string
 	// Timeout bounds one run. Zero selects DefaultTimeout.
 	Timeout time.Duration
 }
@@ -93,9 +108,19 @@ func New(opts Options) (*Provider, error) {
 	if opts.Timeout == 0 {
 		opts.Timeout = DefaultTimeout
 	}
+	args := opts.Args
+	if len(args) == 0 {
+		args = defaultArgs
+	}
+	for i, arg := range args {
+		if arg == "" {
+			return nil, fmt.Errorf("agy: args[%d] is empty", i)
+		}
+	}
 	return &Provider{
 		BinaryPath:  opts.Exec,
 		TargetGroup: opts.Group,
+		Args:        args,
 		ExecCommand: defaultExecCommand,
 		timeout:     opts.Timeout,
 	}, nil
@@ -150,7 +175,7 @@ func (p *Provider) FetchUsage(ctx context.Context) (*provider.UsageStatus, error
 	attempt, cancel := context.WithTimeout(ctx, p.timeout)
 	defer cancel()
 
-	output, err := execFn(attempt, bin, "-p", "/usage", "-output-format", "json")
+	output, err := execFn(attempt, bin, p.Args...)
 	if err != nil {
 		switch {
 		case errors.Is(ctx.Err(), context.Canceled):
@@ -165,14 +190,18 @@ func (p *Provider) FetchUsage(ctx context.Context) (*provider.UsageStatus, error
 			}
 		}
 		return nil, &provider.Status{
-			Code:    provider.StatusExecFailed,
-			Details: fmt.Sprintf("failed to execute %s: %v", bin, err),
+			Code: provider.StatusExecFailed,
+			Details: fmt.Sprintf("failed to execute %s %s: %v; %s",
+				bin, strings.Join(p.Args, " "), err, argsHint),
 		}
 	}
 
 	var resp agyResponse
 	if err := json.Unmarshal(output, &resp); err != nil {
-		return nil, &provider.Status{Code: provider.StatusParseFailed, Details: "agy did not print the expected JSON"}
+		return nil, &provider.Status{
+			Code:    provider.StatusParseFailed,
+			Details: "agy did not print the expected JSON; " + argsHint,
+		}
 	}
 
 	now := time.Now()

@@ -40,7 +40,12 @@ func entries(client *http.Client) []entry {
 			if block == nil {
 				return nil, errors.New("providers.agy: block is missing")
 			}
-			return agy.New(agy.Options{Exec: block.Exec, Group: block.Group, Timeout: block.TimeoutDuration()})
+			return agy.New(agy.Options{
+				Exec:    block.Exec,
+				Group:   block.Group,
+				Args:    block.Args,
+				Timeout: block.TimeoutDuration(),
+			})
 		}},
 		{opencodego.Spec, func(cfg *config.Config, raw secret.Secret) (provider.Provider, error) {
 			block := cfg.Providers.OpenCodeGo
